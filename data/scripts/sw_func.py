@@ -38,6 +38,7 @@ from urllib.error import HTTPError, URLError
 import re
 import json
 import shutil
+import itertools
 
 import requests
 from requests.auth import HTTPBasicAuth
@@ -359,11 +360,11 @@ def start_tray():
         if not is_active:
             try:
                 p = Popen([sw_start, "-t"])
-                process_workers.append(p)
             except (Exception, KeyboardInterrupt) as e:
                 print(e)
                 p.kill()
             else:
+                process_workers.append(p)
                 print(f"{tc.VIOLET2}SW_TRAY: {tc.GREEN}done", tc.END)
 
 
@@ -427,6 +428,33 @@ def write_changed_wine(changed_wine):
         )
     except IOError as e:
         print(f"{e}")
+
+
+def write_exe_to_swd(swd: Path|str, new_path: Path|str):
+    """___write new exe path to swd___"""
+
+    try:
+        with open(swd, "w", encoding="utf-8") as f:
+            f.write(f'Exec="{new_path}"')
+            f.close()
+    except (IOError, OSError, PermissionError) as e:
+        print(f"{tc.RED}Error at line {get_lineno()}: {e}{tc.END}")
+    else:
+        print(
+            f"{tc.YELLOW}Writing new executable path: "
+            + f"{tc.RED}{new_path}{tc.END}"
+        )
+
+
+def write_native_swd(app_name: Path|str, app_path: Path|str):
+    """___Create shortcut for native executable.___"""
+    swd = sw_shortcuts.joinpath(f"{app_name}.swd")
+    try:
+        with open(swd, mode="w", encoding="utf-8") as f:
+            f.write(f"Exec={app_path}")
+            f.close()
+    except (IOError, OSError, PermissionError) as e:
+        print(f"{tc.RED}Error at line {get_lineno()}: {e}{tc.END}")
 
 
 def write_app_stat(stat_path: str, var: str, val: float):
@@ -745,12 +773,11 @@ def cache_to_startup_image(cache):
 
     if sw_app_artwork.joinpath(f"{name}.jpg").exists():
         try:
-            sw_app_hicons.joinpath(f"{name}.jpg").unlink()
+            sw_app_artwork.joinpath(f"{name}.jpg").unlink()
         except (Exception,) as e:
             print(e)
 
     destination = str(sw_app_artwork.joinpath(f"{name}.jpg"))
-
     try:
         convert_image(cache, destination, 1920, 620, True)
     except (Exception,):
@@ -2142,6 +2169,25 @@ def get_playlist():
     return playlist
 
 
+def get_format_playlist(current_media_file):
+    """___get reorder media playlist___"""
+
+    fmt_list = list()
+    p_list = None
+    playlist = get_playlist()
+    pos_p = [n for n, s in enumerate(playlist) if s == current_media_file]
+
+    if len(pos_p) > 0:
+        for e in range(pos_p[0], len(playlist)):
+            fmt_list.append(playlist[e])
+
+        for e in range(pos_p[0]):
+            fmt_list.append(playlist[e])
+
+        p_list = itertools.cycle(fmt_list)
+    return p_list
+
+
 def get_media_metadata(media_path):
     """___get media info from metadata___"""
     md_media = {}
@@ -2416,7 +2462,7 @@ def run_vulkan(event=None):
     """___run application in vulkan mode___"""
     if getenv("SW_PIN") == "1":
         sw_fsh.write_text("\n".join([fshread[0], fshread[1], 'RUN_VULKAN "$@"']))
-        run("sw_pin", shell=True, encoding="utf-8")
+        run("sw-pin", shell=True, encoding="utf-8")
     else:
         echo_func_name("RUN_VULKAN", event)
 
@@ -2438,13 +2484,8 @@ def debug_opengl():
 
 def run_native(app_path, app_args):
     """___Running native executable___"""
-
     if app_args:
-        if "steam" in Path(app_path).name.lower():
-            cmd = f"mangohud {app_path} -offline -silent -applaunch {app_args}"
-        else:
-            cmd = f"mangohud {app_path} {app_args}"
-
+        cmd = f"mangohud {app_path} {app_args}"
         print(f"Running {app_path} {app_args}")
         master, slave = pty.openpty()
         with Popen(cmd, shell=True, stdout=slave, stdin=slave, stderr=slave):
@@ -2452,11 +2493,9 @@ def run_native(app_path, app_args):
             with open(master, "r") as stdout:
                 try:
                     for line in stdout:
-                        print("[STEAM ZHOPA]:", line.rstrip())
-                        if (
-                            "Removing process" in line
-                            and f"for gameID {app_args}" in line
-                        ):
+                        print("[STARTWINE STEAM]:", line.rstrip())
+                        if ("Removing process" in line
+                                and f"for gameID {app_args}" in line):
                             sleep(3)
                             print("Shutdown...")
                             run(["steam", "-shutdown"])
@@ -2570,16 +2609,16 @@ def process_event_wait(event, data):
     return None
 
 
-def on_mangohud_preview(monitor_height):
+def on_mangohud_preview(hud_size):
     """___run mangohud preview___"""
-    get_mangohud_config(monitor_height)
+    get_mangohud_config(hud_size)
     try:
-        Popen(f'mangohud "{sw_start}" -v', shell=True)
+        run(f'mangohud "{sw_start}" -v', shell=True)
     except (Exception, OSError, IOError) as e:
         print("Error:", e)
 
 
-def get_mangohud_config(monitor_height):
+def get_mangohud_config(hud_size):
     """___get mangohud config from application config___"""
     key_reload = "Control_L+Shift_L+r"
     gl_x = "0"
@@ -2594,10 +2633,10 @@ def get_mangohud_config(monitor_height):
         if "MANGOHUD_CONFIG" in line:
             mh_config = str(line.split('"')[1])
 
-        if "SW_USE_MESA_OVERLAY_HUD" in line:
+        if "SW_USE_MESA_OVERLAY_HUD=1" in line:
             environ["SW_USE_MESA_OVERLAY_HUD"] = str(line.split("=")[1])
 
-        if "SW_USE_GALLIUM_HUD" in line:
+        if "SW_USE_GALLIUM_HUD=1" in line:
             environ["SW_USE_GALLIUM_HUD"] = str(line.split("=")[1])
 
     for x in mh_config.split(","):
@@ -2605,8 +2644,8 @@ def get_mangohud_config(monitor_height):
             mh_config = mh_config.replace(x + ",", "")
             key_reload = "Control_L+Shift_L+r"
 
-    if monitor_height:
-        font_size = int(monitor_height / 55)
+    if hud_size:
+        font_size = int(hud_size)
     else:
         font_size = 14
 
@@ -2694,6 +2733,13 @@ def on_clear_shader_cache():
             if cache.is_file():
                 cache.unlink()
 
+    if sw_nvidia_shader_cache_sf.exists():
+        for cache in sw_nvidia_shader_cache_sf.iterdir():
+            if cache.is_dir():
+                shutil.rmtree(cache)
+            if cache.is_file():
+                cache.unlink()
+
     if sw_vulkan_shader_cache.exists():
         for cache in sw_vulkan_shader_cache.iterdir():
             if cache.is_dir():
@@ -2731,6 +2777,67 @@ def remove_app_name(app_name, original_name):
 
     if Path(dir_desktop).joinpath(f"{original_name}.desktop").exists():
         Path(dir_desktop).joinpath(f"{original_name}.desktop").unlink()
+
+
+def replace_app_data(cur_path, new_path):
+    """___replace application data___"""
+
+    cur_data = exe_data.get_(cur_path)
+    if cur_data:
+        name = cur_data.get("name")
+        idx = cur_data.get("id")
+        default = cur_data.get("default")
+        vertical = cur_data.get("vertical")
+        horizontal = cur_data.get("horizontal")
+        artwork = cur_data.get("artwork")
+        platform = cur_data.get("platform")
+
+        app_name = str(get_out())
+        app_name_isalnum = "".join([e for e in app_name if e.isalnum()])
+
+        new_hash = hash_(new_path)
+        new_default = f"{app_name_isalnum}_{app_name_isalnum}_x256.png"
+        new_vertical = f"{new_hash}_vertical_{name}_{idx}.jpg"
+        new_horizontal = f"{new_hash}_horizontal_{name}_{idx}.jpg"
+        new_artwork = f"{new_hash}_artwork_{name}_{idx}.jpg"
+
+        exe_data.set_(str(new_path), "name", name)
+        exe_data.set_(str(new_path), "path", new_path)
+        exe_data.set_(str(new_path), "id", idx)
+        exe_data.set_(str(new_path), "default", new_default)
+        exe_data.set_(str(new_path), "vertical", new_vertical)
+        exe_data.set_(str(new_path), "horizontal", new_horizontal)
+        exe_data.set_(str(new_path), "artwork", new_artwork)
+
+        if platform:
+            exe_data.set_(str(new_path), "platform", platform)
+
+        if default and sw_app_default_icons.joinpath(default).exists():
+            sw_app_default_icons.joinpath(default).rename(
+                sw_app_default_icons.joinpath(new_default)
+            )
+            print(f"Rename: {tc.YELLOW}{default} {tc.GREEN}to {new_default}{tc.END}")
+
+        if artwork and sw_app_artwork.joinpath(artwork).exists():
+            sw_app_artwork.joinpath(artwork).rename(
+                sw_app_artwork.joinpath(new_artwork)
+            )
+            print(f"Rename: {tc.YELLOW}{artwork} {tc.GREEN}to {new_artwork}{tc.END}")
+
+        if horizontal and sw_app_hicons.joinpath(horizontal).exists():
+            sw_app_hicons.joinpath(horizontal).rename(
+                sw_app_hicons.joinpath(new_horizontal)
+            )
+            print(f"Rename: {tc.YELLOW}{horizontal} {tc.GREEN}to {horizontal}{tc.END}")
+
+        if vertical and sw_app_vicons.joinpath(vertical).exists():
+            sw_app_vicons.joinpath(vertical).rename(
+                sw_app_vicons.joinpath(new_vertical)
+            )
+            print(f"Rename: {tc.YELLOW}{vertical} {tc.GREEN}to {new_vertical}{tc.END}")
+
+        exe_data.del_(cur_path)
+        write_json_data(sw_exe_data_json, exe_data)
 
 
 def remove_app_data(exe_data, app_name, app_path, external=False, platform=False):
@@ -2844,7 +2951,6 @@ def add_shortcut_to_desktop(custom_name, custom_path):
     """___add application shortcut to desktop___"""
     if not Path(dir_desktop).joinpath(f"{custom_name}").exists():
         environ["CUSTOM_GAME_NAME"] = f'"{custom_name}"'
-
         if custom_path is None:
             environ["CUSTOM_GAME_PATH"] = f'"{dir_desktop}"'
         else:
@@ -2865,13 +2971,12 @@ def check_sw_update():
 
 def get_dll_info(x_path):
     """___get installed dll list from winetricks log___"""
-    w_log = Path(f"{x_path}").joinpath("winetricks.log")
-    if w_log.exists():
-        read_w_log = w_log.read_text().splitlines()
-        return read_w_log
-    else:
-        read_w_log = []
-        return read_w_log
+    winetricks_log_list = []
+    winetricks_log = Path(f"{x_path}").joinpath("winetricks.log")
+    if winetricks_log.exists():
+        winetricks_log_list = winetricks_log.read_text().splitlines()
+
+    return winetricks_log_list
 
 
 def get_file_signature(path):
@@ -3159,7 +3264,7 @@ def refresh_gog_token(auth_info=None, timeout=10.0, result=[]):
 
     if refresh_token:
         gcid = bytes.fromhex(GOG_CLIENT_ID).decode("utf-8")
-        gcst = bytes.fromhex(GOG_CLIENT_SECRET).decode("utf-8")
+        gcst = bytes.fromhex(GOG_CLIENT_NAME).decode("utf-8")
         token_data = {
             "client_id": gcid,
             "client_secret": gcst,
@@ -3195,7 +3300,7 @@ def refresh_gog_token(auth_info=None, timeout=10.0, result=[]):
 def get_gog_access(code):
     """___get gog database access token___"""
     gcid = bytes.fromhex(GOG_CLIENT_ID).decode("utf-8")
-    gcst = bytes.fromhex(GOG_CLIENT_SECRET).decode("utf-8")
+    gcst = bytes.fromhex(GOG_CLIENT_NAME).decode("utf-8")
     token_data = {
         "client_id": gcid,
         "client_secret": gcst,
@@ -3578,17 +3683,6 @@ def run_binwalk(dest, data=[]):
             print(f'{tc.YELLOW2}Remove "{Path(d).name}" after extraction...{tc.END}')
 
 
-def write_native_swd(app_name, app_path):
-    """___Create shortcut for native executable.___"""
-    swd = sw_shortcuts.joinpath(f"{app_name}.swd")
-    try:
-        with open(swd, mode="w", encoding="utf-8") as f:
-            f.write(f"Exec={app_path}")
-            f.close()
-    except (IOError, OSError, PermissionError) as e:
-        print(f"{tc.RED}Error at line {get_lineno()}: {e}{tc.END}")
-
-
 def download_gog_game(
     name, size_data, url_data, total_size=[], dest_list=[], workers=[]):
     """___Request and download gog game installer.___"""
@@ -3775,18 +3869,15 @@ def get_epic_auth_session():
     auth_info = read_json_data(sw_epic_auth)
     if auth_info:
         session = requests.session()
-        headers: dict[str, str | bytes] = {
-            "User-Agent": (
-                f"{EPIC_USER_AGENT} Mozilla/5.0 (Windows NT 6.1; WOW64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.101 "
-                "Safari/537.36"
-            ),
-            "Accept-Language": f"ru-RU,ru;q=0.8,en-US;q=0.6,en;q=0.4",
-            "Accept": "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Connection": "keep-alive",
-            "Accept-Charset": "ISO-8859-1,utf-8;q=0.7,*;q=0.3",
-        }
-        session.headers = headers
+        session.headers["User-Agent"] = (
+            f"{EPIC_USER_AGENT} Mozilla/5.0 (Windows NT 6.1; WOW64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.101 "
+            "Safari/537.36"
+        )
+        session.headers["Accept-Language"] = f"ru-RU,ru;q=0.8,en-US;q=0.6,en;q=0.4"
+        session.headers["Accept"] = "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        session.headers["Connection"] = "keep-alive"
+        session.headers["Accept-Charset"] = "ISO-8859-1,utf-8;q=0.7,*;q=0.3"
         session.headers["Authorization"] = f"Bearer {auth_info['access_token']}"
 
     return session
@@ -3833,7 +3924,7 @@ def refresh_epic_token(auth_info=None, timeout=10.0, result=[]):
 
     if refresh_token:
         ecid = bytes.fromhex(EPIC_CLIENT_ID).decode("utf-8")
-        ecst = bytes.fromhex(EPIC_CLIENT_SECRET).decode("utf-8")
+        ecst = bytes.fromhex(EPIC_CLIENT_NAME).decode("utf-8")
         auth = HTTPBasicAuth(ecid, ecst)
         data = {
             "client_id": ecid,
@@ -3863,10 +3954,10 @@ def get_igdb_access():
 
     session = requests.session()
     auth_info = {}
-    auth = HTTPBasicAuth(IGDB_CLIENT_ID, IGDB_CLIENT_SECRET)
+    auth = HTTPBasicAuth(IGDB_CLIENT_ID, IGDB_CLIENT_NAME)
     data = dict(
         client_id=IGDB_CLIENT_ID,
-        client_secret=IGDB_CLIENT_SECRET,
+        client_secret=IGDB_CLIENT_NAME,
         grant_type="client_credentials",
     )
     try:
@@ -3914,7 +4005,7 @@ def get_epic_access(authorization_code):
 
     session = requests.session()
     ecid = bytes.fromhex(EPIC_CLIENT_ID).decode("utf-8")
-    ecst = bytes.fromhex(EPIC_CLIENT_SECRET).decode("utf-8")
+    ecst = bytes.fromhex(EPIC_CLIENT_NAME).decode("utf-8")
     auth = HTTPBasicAuth(ecid, ecst)
     data = dict(
         grant_type="authorization_code",
@@ -3945,19 +4036,18 @@ def fetch_epic_data(session=None, auth_info=None):
     start = perf_counter()
     lang = sw_lang.split("_")[0]
     accept_lang = "-".join(sw_lang.split("_"))
-    headers: dict[str, str | bytes] = {
-        "User-Agent": (
-            f"{EPIC_USER_AGENT} Mozilla/5.0 (Windows NT 6.1; WOW64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.101 "
-            "Safari/537.36"
-        ),
-        "Accept-Language": f"{accept_lang},{lang};q=0.8,en-US;q=0.6,en;q=0.4",
-        "Accept": "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Connection": "keep-alive",
-        "Accept-Charset": "ISO-8859-1,utf-8;q=0.7,*;q=0.3",
-    }
-    session.headers = headers
+
+    session.headers["User-Agent"] = (
+        f"{EPIC_USER_AGENT} Mozilla/5.0 (Windows NT 6.1; WOW64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/30.0.1599.101 "
+        "Safari/537.36"
+    )
+    session.headers["Accept-Language"] = f"{accept_lang},{lang};q=0.8,en-US;q=0.6,en;q=0.4"
+    session.headers["Accept"] = "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    session.headers["Connection"] = "keep-alive"
+    session.headers["Accept-Charset"] = "ISO-8859-1,utf-8;q=0.7,*;q=0.3"
     session.headers["Authorization"] = f"Bearer {auth_info['access_token']}"
+
     asset_data = get_epic_assets(session)
     account_id = auth_info.get("account_id")
     if account_id:

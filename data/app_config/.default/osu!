@@ -44,14 +44,14 @@ export SW_USE_DLSS=0
 export SW_USE_DISABLE_UPDATE_PFX=0
 export SW_USE_SHADER_CACHE=1
 export SW_USE_WINE_CPU_TOPOLOGY=""
-export SW_USE_DXVK_VER="2.7.1"
-export SW_USE_VKD3D_VER="3.0b"
+export SW_USE_DXVK_VER="3.2.1"
+export SW_USE_VKD3D_VER="3.2"
 export SW_USE_VKBASALT_EFFECTS="Tonemap:Colourfulness:cas:"
 export SW_USE_VKBASALT_CAS="0.5"
 export SW_USE_FPS_LIMIT="0.0"
 export SW_USE_BACKUP_UPDATE_PERIOD=5
 export SW_USE_MANGOHUD_CONFIG="winesync,cpu_temp,ram,core_load,cpu_mhz,wine,gpu_temp,gpu_core_clock,vram"
-export SW_USE_WINE="GE-Proton8-32"
+export SW_USE_WINE="GE-Proton11-19"
 export SW_USE_PFX="pfx_osu!"
 ################################  USER CONFIG   ################################
 

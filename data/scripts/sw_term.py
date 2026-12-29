@@ -18,6 +18,9 @@ You should have received a copy of the GNU General Public License along with
 StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportAttributeAccessIssue=false
+
 # from types import CoroutineType
 # import sys
 # import random

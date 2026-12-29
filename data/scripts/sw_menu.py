@@ -18,6 +18,9 @@ You should have received a copy of the GNU General Public License along with
 StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportAttributeAccessIssue=false
+
 import time
 from time import time, process_time, sleep, perf_counter, strftime
 
@@ -68,13 +71,12 @@ from gi.repository import Vte
 from PIL import Image, ImageColor
 import psutil
 
-from sw_crier import (
-    SwCrier,
-    SwDialogQuestion,
-    SwDialogEntry,
-    SwDialogDirectory,
-    SwProgressBar,
+from sw_crier import SwCrier, SwDialogDirectory, SwHudSize
+from sw_widget import (
+    SwDialogQuestion, SwDialogEntry, SwAboutDialog, HotkeySettings,
+    SwAppConfReplace, SwUpdateContentWindow, SwMediaControls
 )
+from sw_progress import SwProgressBar
 from sw_opengl import SwRenderArea
 from sw_func import *
 
@@ -85,7 +87,7 @@ try:
         SwVirtualKeyboard,
         run_zero_device_redirection,
     )
-except (Exception, ImportError) as e:
+except (Exception, ImportError):
     SwKeyController = None
     SwDeviceRedirectionSettings = None
     SwVirtualKeyboard = None
@@ -94,58 +96,72 @@ except (Exception, ImportError) as e:
 
 def check_arg(exe_path: str | None, exe_args: str | None = None):
     """___check system commandline arg and set to environment___"""
+
     if not exe_path or exe_path == "None":
         if len(argv) >= 3 and not "--" in argv[2]:
             exe_path = argv[2].strip('"')
+            exe_path = (
+                exe_path
+                .replace("%u", "")
+                .replace("%U", "")
+                .replace("%f", "")
+                .replace("%F", "")
+            )
 
     if not exe_args and len(argv) > 3:
         exe_args = " ".join(argv[3:])
 
     environ["SW_EXEC_ARGS"] = ""
+
     if exe_args and exe_args != "None":
         environ["SW_EXEC_ARGS"] = f"{exe_args}"
 
     if exe_path and exe_path != "%F" and Path(exe_path).exists():
         exe_path = exe_path.strip('"')
-        # app_name = Path(exe_path).stem
         arg_type = get_gio_mime_type(exe_path)
         environ["SW_MIME_TYPE"] = arg_type
 
-        if (
-            arg_type in app_mime_types
-            or Path(exe_path).suffix == ".swd"
-            or Path(exe_path).suffix == ".desktop"
-        ):
+        if (arg_type in app_mime_types or Path(exe_path).suffix == ".swd"
+                or Path(exe_path).suffix == ".desktop"):
+
             arg_read = Path(exe_path).read_text().splitlines()
             arg = [x.split("=")[1].strip('"') for x in arg_read if "Exec=" in x]
             exe = []
             if arg:
-                cmd = [x for x in str(arg[0]).split('"')]
-                steam = str(arg[0]) if "steam://rungameid/" in str(arg[0]) else None
-
                 for ext in [".exe", ".msi", ".bat", ".lnk", ".sh"]:
                     exe = [x for x in str(arg[0]).split('"') if ext in x.lower()]
                     if exe:
                         break
 
+                steam_cmd = str(arg[0]) if "steam://rungameid/" in str(arg[0]) else None
+                cmd = [x for x in str(arg[0]).split('"')]
+
                 if exe:
                     x_path = exe[0]
-                    arg_type = get_gio_mime_type(x_path)
-                    environ["SW_MIME_TYPE"] = arg_type
+                    environ["SW_MIME_TYPE"] = get_gio_mime_type(x_path)
 
-                elif steam:
-                    if sw_steam_pfx.exists():
-                        x_path = f"{sw_steam_pfx.joinpath('steam.exe')}"
+                elif steam_cmd:
+                    if sw_steam_pfx_exe.exists():
+                        x_path = f"{sw_steam_pfx_exe}"
                         environ["SW_MIME_TYPE"] = "steam/x-exe"
-                    else:
+                        steam_split = steam_cmd.split("steam://rungameid/")
+
+                        if steam_split:
+                            steam_id = steam_split[-1]
+                            environ["SW_EXEC_ARGS"] = f"-offline -silent -applaunch {steam_id}"
+                            environ["SW_STEAM_SWD"] = f"{exe_path}"
+
+                    elif sw_steam_home_sh.exists() or sw_steam_share_sh.exists():
                         x_path = "/bin/steam"
                         environ["SW_MIME_TYPE"] = "steam/x-native"
+                        steam_split = steam_cmd.split("steam://rungameid/")
 
-                    steam_split = steam.split("steam://rungameid/")
-                    if steam_split:
-                        steam_id = steam_split[-1]
-                        environ["SW_EXEC_ARGS"] = f"{steam_id}"
-                        environ["SW_STEAM_SWD"] = f"{exe_path}"
+                        if steam_split:
+                            steam_id = steam_split[-1]
+                            environ["SW_EXEC_ARGS"] = f"-offline -silent -applaunch {steam_id}"
+                            environ["SW_STEAM_SWD"] = f"{exe_path}"
+                    else:
+                        x_path = None
 
                 elif cmd:
                     x_path = (
@@ -155,8 +171,7 @@ def check_arg(exe_path: str | None, exe_args: str | None = None):
                         .replace("%f", "")
                         .replace("%F", "")
                     )
-                    arg_type = get_gio_mime_type(x_path)
-                    environ["SW_MIME_TYPE"] = arg_type
+                    environ["SW_MIME_TYPE"] = get_gio_mime_type(x_path)
                 else:
                     x_path = None
 
@@ -164,7 +179,6 @@ def check_arg(exe_path: str | None, exe_args: str | None = None):
                     environ["SW_COMMANDLINE"] = f'"{x_path}"'
                     environ["SW_EXEC"] = f'"{x_path}"'
                 else:
-                    print(f"{tc.RED}SW_START: {tc.GREEN}Executable is {arg[0]}{tc.END}")
                     environ["SW_COMMANDLINE"] = f'"{arg[0]}"'
                     environ["SW_EXEC"] = "StartWine"
             else:
@@ -172,73 +186,84 @@ def check_arg(exe_path: str | None, exe_args: str | None = None):
                 environ["SW_COMMANDLINE"] = "None"
                 environ["SW_EXEC"] = "StartWine"
 
-        elif arg_type in exe_mime_types or arg_type in script_mime_types:
-            if "steam" in exe_path:
-                if sw_steam_pfx.exists():
-                    print(
-                        f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-exe mimetype{tc.END}"
-                    )
-                    environ["SW_MIME_TYPE"] = "steam/x-exe"
-                    environ["SW_COMMANDLINE"] = (
-                        f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-                    )
-                    environ["SW_EXEC"] = f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-                else:
-                    print(
-                        f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-native mimetype{tc.END}"
-                    )
-                    environ["SW_MIME_TYPE"] = "steam/x-native"
-                    environ["SW_COMMANDLINE"] = f'"/bin/steam"'
-                    environ["SW_EXEC"] = f'"/bin/steam"'
+        elif arg_type in exe_mime_types:
+            if "steam" in exe_path and sw_steam_pfx_exe.exists():
+                environ["SW_MIME_TYPE"] = "steam/x-exe"
+                environ["SW_COMMANDLINE"] = f'"{sw_steam_pfx_exe}"'
+                environ["SW_EXEC"] = f'"{sw_steam_pfx_exe}"'
             else:
-                print(
-                    f"{tc.RED}SW_START: {tc.GREEN}Executable is {arg_type} mimetype{tc.END}"
-                )
                 environ["SW_COMMANDLINE"] = f'"{exe_path}"'
                 environ["SW_EXEC"] = f'"{exe_path}"'
 
-        elif "steam" in exe_path:
-            if sw_steam_pfx.exists():
-                print(
-                    f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-exe mimetype{tc.END}"
-                )
-                environ["SW_MIME_TYPE"] = "steam/x-exe"
-                environ["SW_COMMANDLINE"] = f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-                environ["SW_EXEC"] = f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-            else:
-                print(
-                    f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-native mimetype{tc.END}"
-                )
+        elif arg_type in script_mime_types:
+            if "steam" in exe_path and (sw_steam_home_sh.exists() or sw_steam_share_sh.exists()):
                 environ["SW_MIME_TYPE"] = "steam/x-native"
                 environ["SW_COMMANDLINE"] = f'"/bin/steam"'
                 environ["SW_EXEC"] = f'"/bin/steam"'
-        else:
-            print(
-                f"{tc.RED}SW_START: {tc.GREEN}Executable is {arg_type} mimetype{tc.END}"
-            )
-            environ["SW_COMMANDLINE"] = f'"{exe_path}"'
-            environ["SW_EXEC"] = "StartWine"
+            else:
+                environ["SW_COMMANDLINE"] = f'"{exe_path}"'
+                environ["SW_EXEC"] = f'"{exe_path}"'
 
-    elif "steam" in str(exe_path):
-        if sw_steam_pfx.exists():
-            print(
-                f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-exe mimetype{tc.END}"
-            )
-            environ["SW_MIME_TYPE"] = "steam/x-exe"
-            environ["SW_COMMANDLINE"] = f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-            environ["SW_EXEC"] = f'"{sw_steam_pfx.joinpath("steam.exe")}"'
-        else:
-            print(
-                f"{tc.RED}SW_START: {tc.GREEN}Executable is steam/x-native mimetype{tc.END}"
-            )
+        elif (arg_type in bin_mime_types and "steam" in exe_path
+                and (sw_steam_home_sh.exists() or sw_steam_share_sh.exists())):
             environ["SW_MIME_TYPE"] = "steam/x-native"
             environ["SW_COMMANDLINE"] = f'"/bin/steam"'
             environ["SW_EXEC"] = f'"/bin/steam"'
+        else:
+            environ["SW_COMMANDLINE"] = f'"{exe_path}"'
+            environ["SW_EXEC"] = "StartWine"
+
+    elif exe_path and str(f"steam://rungameid/") in str(exe_path):
+        steam_split = exe_path.split("steam://rungameid/")
+        if steam_split:
+            steam_id = steam_split[-1]
+            environ["SW_EXEC_ARGS"] = f"-offline -silent -applaunch {steam_id}"
+
+        if sw_steam_pfx_exe.exists():
+            environ["SW_MIME_TYPE"] = "steam/x-exe"
+            environ["SW_COMMANDLINE"] = f'"{sw_steam_pfx_exe}"'
+            environ["SW_EXEC"] = f'"{sw_steam_pfx_exe}"'
+
+        elif sw_steam_home_sh.exists() or sw_steam_share_sh.exists():
+            environ["SW_MIME_TYPE"] = "steam/x-native"
+            environ["SW_COMMANDLINE"] = f'"/bin/steam"'
+            environ["SW_EXEC"] = f'"/bin/steam"'
+        else:
+            print(f"{tc.RED}SW_START: {tc.GREEN}Running without args...{tc.END}")
+            environ["SW_COMMANDLINE"] = "None"
+            environ["SW_EXEC"] = "StartWine"
+
+    elif (exe_path and str(f"steam://open/") in str(exe_path)
+            and (sw_steam_home_sh.exists() or sw_steam_share_sh.exists())):
+
+        split_cmd = exe_path.split("steam://open/")
+        if split_cmd:
+            steam_cmd = split_cmd[-1]
+            environ["SW_EXEC_ARGS"] = f"steam://open/{steam_cmd}"
+
+        environ["SW_MIME_TYPE"] = "steam/x-native"
+        environ["SW_COMMANDLINE"] = f'"/bin/steam"'
+        environ["SW_EXEC"] = f'"/bin/steam"'
+
+    elif (exe_path and str("steam.exe") == str(exe_path)
+            and sw_steam_pfx_exe.exists()):
+
+        environ["SW_MIME_TYPE"] = "steam/x-exe"
+        environ["SW_COMMANDLINE"] = f'"{sw_steam_pfx_exe}"'
+        environ["SW_EXEC"] = f'"{sw_steam_pfx_exe}"'
+
+    elif (exe_path and str("steam") == str(exe_path)
+            and (sw_steam_home_sh.exists() or sw_steam_share_sh.exists())):
+
+        environ["SW_MIME_TYPE"] = "steam/x-native"
+        environ["SW_COMMANDLINE"] = f'"/bin/steam"'
+        environ["SW_EXEC"] = f'"/bin/steam"'
     else:
-        print(f"{tc.RED}SW_START: {tc.GREEN}Running without args...{tc.END}")
+        environ["SW_MIME_TYPE"] = "None"
         environ["SW_COMMANDLINE"] = "None"
         environ["SW_EXEC"] = "StartWine"
 
+    print(f"{tc.RED}SW_START: {tc.GREEN}Executable is {getenv('SW_MIME_TYPE')} mimetype{tc.END}")
     print(f"{tc.RED}SW_EXEC: {tc.GREEN}{getenv('SW_EXEC')}{tc.END}")
     print(f"{tc.RED}SW_EXEC_ARGS: {tc.GREEN}{getenv('SW_EXEC_ARGS')}{tc.END}")
 
@@ -345,744 +370,6 @@ def try_get_steam_content(vdf=[], appcache=[], event=None, download=False):
         Thread(target=process_event_wait, args=(event, data)).start()
 
 
-class AboutDialog:
-    """___About application window___"""
-
-    def __init__(self, window: Gtk.Window):
-        self.about = Gtk.AboutDialog(css_name="sw_window")
-        paintable_about = Gtk.IconPaintable.new_for_file(
-            Gio.File.new_for_path(IconPath.icon_sw_png),
-            256,
-            1,
-        )
-        self.about.set_program_name(sw_program_name)
-        self.about.set_comments(str_about)
-        self.about.set_license_type(Gtk.License.GPL_3_0)
-        self.about.set_wrap_license(True)
-        self.about.set_website(github_source)
-        self.about.set_authors(str_developers.split("\n"))
-        self.about.set_copyright(str_authors)
-        self.about.set_documenters(list_documenters)
-        self.about.set_artists(str_members.split("\n") + list_projects)
-        self.about.set_version(check_sw_version())
-        self.about.set_logo(paintable_about)
-        self.about.set_transient_for(window)
-        self.about.set_modal(True);
-
-    def present(self):
-        self.about.present()
-
-
-class AppConfReplace:
-    """___Application selection window for transferring settings___"""
-
-    def __init__(self, app: Gtk.Application = None, data: list[str] = []):
-        self.app = app
-        self.data = data
-        self.list_apps_store = Gio.ListStore()
-        self.check_header = Gtk.CheckButton()
-        self.win = Gtk.Window()
-        self.ctrl_key = Gtk.EventControllerKey()
-
-    def run(self):
-        self.activate()
-
-    def factory_apps_setup(self, _, items):
-        """___setup application config list___"""
-
-        image = Gtk.Picture(
-            css_name="sw_picture",
-            hexpand=True,
-            halign=Gtk.Align.FILL,
-            content_fit=Gtk.ContentFit.COVER,
-        )
-        image.add_css_class("gridview")
-        image.set_size_request(196, 96)
-
-        pic = Gtk.Picture(
-            css_name="sw_uncheck",
-            hexpand=True,
-            halign=Gtk.Align.START,
-            content_fit=Gtk.ContentFit.SCALE_DOWN,
-            vexpand=True,
-            valign=Gtk.Align.END,
-        )
-        pic.set_size_request(32, 32)
-
-        label = Gtk.Label(
-            css_name="sw_label_view",
-            xalign=0,
-            ellipsize=Pango.EllipsizeMode.END,
-            lines=2,
-            wrap=True,
-            natural_wrap_mode=True,
-            hexpand=True,
-            halign=Gtk.Align.FILL,
-            vexpand=True,
-            valign=Gtk.Align.CENTER,
-        )
-        check = Gtk.CheckButton(
-            css_name="sw_checkbutton",
-            halign=Gtk.Align.START,
-            vexpand=True,
-            valign=Gtk.Align.CENTER,
-        )
-        check.get_first_child().set_visible(False)
-        check.set_child(pic)
-
-        box = Gtk.Box(
-            css_name="sw_box_overlay",
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
-            hexpand=True,
-            vexpand=True,
-            valign=Gtk.Align.END,
-        )
-        box.append(check)
-        box.append(label)
-
-        child_overlay = Gtk.Overlay(
-            css_name="sw_box_view",
-            margin_start=8,
-            margin_end=8,
-            margin_top=8,
-            margin_bottom=8,
-        )
-        child_overlay.set_child(image)
-        child_overlay.add_overlay(box)
-
-        items.set_child(child_overlay)
-
-    def factory_apps_bind(self, _, items):
-        """___bind application config list___"""
-
-        item = items.get_item()
-        child = items.get_child()
-        image = child.get_first_child()
-        box = child.get_last_child()
-        check = box.get_first_child()
-        label = check.get_next_sibling()
-        pic = check.get_child()
-
-        cfg_path = item.get_path()
-        cfg_name = Path(cfg_path).stem
-        swd_path = get_swd_path(sw_shortcuts.joinpath(f"{cfg_name}.swd"))
-        hash_name = get_hash_name(swd_path)
-        icon_part = str(sw_app_hicons.joinpath(f"{hash_name}"))
-
-        for icon in sw_app_hicons.iterdir():
-            if icon_part in str(icon):
-                image.set_filename(str(icon))
-                label.set_label(str(icon.stem.split("_")[-2]))
-                break
-
-        check.set_name(item.get_path())
-        check.connect("toggled", self.cb_check, pic)
-
-        if self.check_header.get_active():
-            pic.set_filename(IconPath.icon_checked)
-            check.set_active(True)
-        else:
-            pic.set_filename(None)
-            self.data.clear()
-
-    def update_apps_view(self):
-        """___update application config list store___"""
-
-        self.list_apps_store.remove_all()
-        for swd in sw_shortcuts.iterdir():
-            for cfg in sw_app_config.iterdir():
-                if cfg.stem == swd.stem:
-                    f = Gio.File.new_for_path(f"{cfg}")
-                    self.list_apps_store.append(f)
-
-    def cb_check(self, btn, pic):
-        """___toggle choosed item in view___"""
-
-        if btn.get_active():
-            pic.set_filename(IconPath.icon_checked)
-            self.data.append(btn.get_name())
-        else:
-            pic.set_filename(None)
-            self.data.remove(btn.get_name())
-
-    def cb_check_all(self, btn, pic):
-        """___toggle all item in view___"""
-
-        if btn.get_active():
-            pic.set_filename(IconPath.icon_checked)
-        else:
-            pic.set_filename(None)
-
-        return self.update_apps_view()
-
-    def cb_btn_ok_choose(self, _):
-        """___moving settings after confirmation from the user___"""
-
-        if self.data is not None:
-            if len(self.data) > 0:
-                self.data = list(set(self.data))
-                for x in self.data:
-                    self.on_move_settings(x)
-                else:
-                    self.win.close()
-            else:
-                self.win.close()
-        else:
-            self.win.close()
-
-    def on_move_settings(self, x_conf):
-        """___moving current settings to other prefix___"""
-
-        app_name = str(get_out())
-        src_conf = sw_app_config.joinpath(f"{app_name}")
-        dst_conf = Path(x_conf)
-        src_lst = src_conf.read_text().splitlines()
-        dst_lst = dst_conf.read_text().splitlines()
-        print(dst_conf)
-        for s, d in zip(src_lst, dst_lst):
-            if not f"{str_sw_use_pfx}=" in s:
-                dst = dst_conf.read_text()
-                dst_conf.write_text(dst.replace(d, s))
-
-    def key_pressed(self, _, keyval, _keycode, _state):
-        """___key event handler___"""
-        if keyval == Gdk.KEY_Escape:
-            return self.win.close()
-
-    def cb_close(self, _):
-        """___close window___"""
-        self.win.close()
-
-    def activate(self):
-        """___building and present window___"""
-
-        self.list_apps_store = Gio.ListStore()
-        apps_model = Gtk.SingleSelection.new(self.list_apps_store)
-
-        apps_factory = Gtk.SignalListItemFactory()
-        apps_factory.connect("setup", self.factory_apps_setup)
-        apps_factory.connect("bind", self.factory_apps_bind)
-
-        apps_view = Gtk.GridView(css_name="sw_gridview")
-        apps_view.set_model(apps_model)
-        apps_view.set_factory(apps_factory)
-        apps_view.remove_css_class("view")
-
-        label_header = Gtk.Label(
-            css_name="sw_label",
-            label=str(msg.ctx_dict["select_all"][0]),
-        )
-        pic_header = Gtk.Picture(
-            css_name="sw_uncheck",
-            hexpand=True,
-            halign=Gtk.Align.FILL,
-            content_fit=Gtk.ContentFit.COVER,
-        )
-        pic_header.set_size_request(32, 32)
-
-        self.check_header = Gtk.CheckButton(
-            css_name="sw_checkbutton",
-            child=pic_header,
-        )
-        self.check_header.get_first_child().set_visible(False)
-        self.check_header.connect("toggled", self.cb_check_all, pic_header)
-
-        apps_header = Gtk.Box(
-            css_name="sw_box_view",
-            orientation=Gtk.Orientation.HORIZONTAL,
-            hexpand=True,
-        )
-        apps_header.append(self.check_header)
-        apps_header.append(label_header)
-
-        scrolled = Gtk.ScrolledWindow(
-            css_name="sw_scrolledwindow",
-            child=apps_view,
-            propagate_natural_height=True,
-            vexpand=True,
-        )
-        apps_grid = Gtk.Grid(
-            css_name="sw_pref_box",
-            vexpand=True,
-        )
-        apps_grid.attach(apps_header, 0, 0, 1, 1)
-        apps_grid.attach(scrolled, 0, 1, 1, 1)
-
-        ok = Gtk.Button(
-            css_name="sw_button_accept",
-            valign=Gtk.Align.CENTER,
-            label=msg.msg_dict["ok"],
-        )
-        ok.set_size_request(160, -1)
-        ok.connect("clicked", self.cb_btn_ok_choose)
-
-        cancel = Gtk.Button(
-            css_name="sw_button_cancel",
-            valign=Gtk.Align.CENTER,
-            label=msg.msg_dict["cancel"],
-        )
-        cancel.set_size_request(160, -1)
-        cancel.connect("clicked", self.cb_close)
-
-        headerbar = Gtk.HeaderBar(
-            css_name="sw_header_top", show_title_buttons=False
-        )
-        title = Gtk.Label(
-            css_name="sw_label",
-            label=msg.msg_dict["choose_app"],
-            margin_start=8,
-            margin_end=8,
-            ellipsize=Pango.EllipsizeMode.END,
-        )
-        headerbar.set_title_widget(title)
-        headerbar.pack_start(cancel)
-        headerbar.pack_end(ok)
-
-        self.win = Gtk.Window(
-            css_name="sw_window",
-            application=self.app,
-            titlebar=headerbar,
-            modal=True,
-            child=apps_grid,
-            transient_for=self.app.get_active_window(),
-        )
-        self.ctrl_key.connect("key_pressed", self.key_pressed)
-        self.win.remove_css_class("background")
-        self.win.add_css_class("sw_background")
-        self.win.set_default_size(1248, 688)
-        self.win.add_controller(self.ctrl_key)
-        self.update_apps_view()
-        self.win.present()
-
-
-class HotkeySettings:
-    """___Application hotkey settings window___"""
-
-    def __init__(self, app: Gtk.Application = None, data=None):
-        self.app = app
-        self.data = data
-        self.stack = Gtk.Stack(
-            css_name="sw_stack",
-            transition_duration=250,
-            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
-        )
-        self.stack_switcher = Gtk.StackSwitcher(
-            css_name="sw_stackswitcher", stack=self.stack
-        )
-        self.root = self.app.get_active_window()
-        self.win = Gtk.Window(css_name="sw_window", application=self.app)
-        self.ctrl_key = Gtk.EventControllerKey()
-
-    def run(self):
-        self.activate()
-
-    def activate(self):
-        keys_flow = Gtk.FlowBox(
-            css_name="sw_box",
-            margin_bottom=16,
-            column_spacing=8,
-            row_spacing=8,
-            min_children_per_line=2,
-            max_children_per_line=4,
-        )
-        hotkey_groups = [
-            (key_group[0], navi_hotkey, navi_hotkey_desc),
-            (key_group[1], game_hotkey, game_hotkey_desc),
-            (key_group[2], page_hotkey, page_hotkey_desc),
-            (key_group[3], file_hotkey, file_hotkey_desc),
-        ]
-        for group, hotkeys, descriptions in hotkey_groups:
-            title_label = Gtk.Label(
-                css_name="sw_label_view",
-                xalign=0,
-                label=group,
-            )
-            title_label.add_css_class("font_size_14")
-            box = Gtk.Box(
-                css_name="sw_box", orientation=Gtk.Orientation.VERTICAL, spacing=8
-            )
-            grid_key = Gtk.Grid(css_name="sw_grid", hexpand=True)
-            grid_key.set_column_spacing(4)
-            box.append(title_label)
-            box.append(grid_key)
-            keys_flow_child = Gtk.FlowBoxChild(css_name="sw_box_view")
-            keys_flow_child.set_child(box)
-
-            for row in range(len(hotkeys)):
-                for column, key in enumerate(hotkeys[row]):
-                    label_key = Gtk.Label(css_name="sw_label_desc", label=key)
-                    label_key.add_css_class("left_padding_4")
-                    label_key.add_css_class("right_padding_4")
-                    if key == "":
-                        grid_key.attach(label_key, column, row, 1, 1)
-                    else:
-                        key_btn = Gtk.Button(css_name="sw_action_row")
-                        key_btn.add_css_class("key")
-                        key_btn.add_css_class("padding_0")
-                        key_btn.add_css_class("margin_2")
-                        key_btn.set_sensitive(False)
-                        key_btn.set_child(label_key)
-                        grid_key.attach(key_btn, column, row, 1, 1)
-
-                label_desc_x = Gtk.Label(
-                    css_name="sw_label_desc",
-                    label=descriptions[row].capitalize(),
-                    xalign=0,
-                    wrap=True,
-                    natural_wrap_mode=True,
-                )
-                grid_key.attach(label_desc_x, 5, row, 1, 1)
-
-            keys_flow.append(keys_flow_child)
-
-        keyboard_scrolled = Gtk.ScrolledWindow(
-            css_name="sw_scrolledwindow", child=keys_flow, vexpand=True
-        )
-        pad_flow = Gtk.FlowBox(
-            css_name="sw_box",
-            margin_bottom=16,
-            column_spacing=8,
-            homogeneous=True,
-            min_children_per_line=2,
-            max_children_per_line=4,
-        )
-        count = -1
-        for pad, desc in hotpad_dict.items():
-            count += 1
-            grid = Gtk.Grid(
-                css_name="sw_grid",
-                column_spacing=8,
-                vexpand=False,
-                valign=Gtk.Align.START,
-            )
-            image_mod = Gtk.Picture(css_name="sw_image")
-            image_mod.set_size_request(32, 32)
-            image_mod.set_filename(controller_icons.get(pad[0]))
-
-            grid.attach(image_mod, 0, count, 1, 1)
-
-            if len(pad) >= 2:
-                label_plus0 = Gtk.Label(css_name="sw_label_view", label="+")
-                image_pad0 = Gtk.Picture(css_name="sw_image")
-                image_pad0.set_size_request(32, 32)
-                icon = controller_icons.get(pad[1])
-                image_pad0.set_filename(icon)
-
-                grid.attach(label_plus0, 1, count, 1, 1)
-                grid.attach(image_pad0, 2, count, 1, 1)
-
-            if len(pad) >= 3:
-                label_plus1 = Gtk.Label(css_name="sw_label_view", label="+")
-                image_pad1 = Gtk.Picture(css_name="sw_image")
-                image_pad1.set_size_request(32, 32)
-                icon = controller_icons.get(pad[2])
-                image_pad1.set_filename(icon)
-
-                grid.attach(label_plus1, 3, count, 1, 1)
-                grid.attach(image_pad1, 4, count, 1, 1)
-
-            label_desc = Gtk.Label(
-                css_name="sw_label_desc",
-                label=desc.capitalize(),
-                xalign=0,
-                wrap=True,
-                natural_wrap_mode=True,
-            )
-            grid.attach(label_desc, 5, count, 1, 1)
-
-            pad_flow_child = Gtk.FlowBoxChild(css_name="sw_box_view")
-            pad_flow_child.set_child(grid)
-            pad_flow.append(pad_flow_child)
-
-        controller_scrolled = Gtk.ScrolledWindow(
-            css_name="sw_scrolledwindow", child=pad_flow, vexpand=True
-        )
-        self.stack.add_titled(
-            keyboard_scrolled, "hotkeys", msg.tt_dict["keyboard"]
-        )
-        self.stack.add_titled(
-            controller_scrolled, "controller", msg.tt_dict["controller"]
-        )
-        hotkey_box = Gtk.Box(
-            css_name="sw_popover",
-            orientation=Gtk.Orientation.VERTICAL,
-            vexpand=True,
-            margin_start=16,
-            margin_end=16,
-            margin_bottom=16,
-        )
-        hotkey_box.append(self.stack_switcher)
-        hotkey_box.append(self.stack)
-
-        close = Gtk.Button(css_name="sw_wc_close", valign=Gtk.Align.CENTER)
-        close.connect("clicked", self.cb_btn_close)
-
-        title_widget = Gtk.Label(css_name="sw_label", label=str_title_hotkeys)
-        headerbar = Gtk.HeaderBar(
-            css_name="sw_header_top", show_title_buttons=False
-        )
-        headerbar.set_title_widget(title_widget)
-        headerbar.pack_end(close)
-
-        self.win.remove_css_class("background")
-        self.win.add_css_class("sw_background")
-        self.win.set_titlebar(headerbar)
-        self.win.set_default_size(1280, 720)
-        self.win.set_size_request(1280, 720)
-        self.win.set_transient_for(self.root)
-        self.win.set_modal(True)
-        self.win.set_child(hotkey_box)
-        self.ctrl_key.connect("key_pressed", self.key_pressed)
-        self.win.add_controller(self.ctrl_key)
-        self.win.present()
-
-    def cb_btn_close(self, _):
-        """___close hotkeys settings window___"""
-        self.win.close()
-
-    def key_pressed(self, _, keyval, _keycode, state):
-        """___key event handler___"""
-        all_mask = (
-            Gdk.ModifierType.CONTROL_MASK
-            | Gdk.ModifierType.SHIFT_MASK
-            | Gdk.ModifierType.ALT_MASK
-            | Gdk.ModifierType.SUPER_MASK
-        )
-        if keyval == Gdk.KEY_Escape:
-            return self.win.close()
-        if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Right:
-            self.stack.set_visible_child_name("controller")
-        if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Left:
-            self.stack.set_visible_child_name("hotkeys")
-
-
-class UpdateContentWindow:
-    def __init__(
-        self,
-        app: Gtk.Application = None,
-        icon=None,
-        cover=None,
-        title=None,
-        text=None,
-        font_size=None,
-        data=None,
-        width=None,
-        height=None,
-        resume_button=False,
-        close_button=False,
-    ):
-        self.app = app
-        self.icon = icon
-        self.cover = cover
-        self.title = title if title else ""
-        self.text = text if text else progress_dict["update"].capitalize()
-        self.font_size = font_size if font_size else 12
-        self.data = data
-        self.suspended = False
-        self.width = width if width else 768
-        self.height = height if height else self.get_height()
-        self.resume_button = resume_button
-        self.close_button = close_button
-        self.activate()
-
-    def activate(self):
-        image = Gtk.Image(css_name="sw_picture", halign=Gtk.Align.CENTER)
-        image.set_pixel_size(64)
-        image.set_from_file(self.icon)
-        image.set_size_request(64, 64)
-        image.add_css_class("margin_8")
-
-        background = Gtk.Picture(css_name="sw_picture")
-        background.set_content_fit(Gtk.ContentFit.COVER)
-
-        if self.cover:
-            background.set_filename(self.cover)
-
-        title_label = Gtk.Label(css_name="sw_label_title", label=self.title)
-        subtitle_label = Gtk.Label(css_name="sw_label", label=self.text)
-        self.progress = SwProgressBar(
-            css_name="sw_progressbar",
-            valign=Gtk.Align.CENTER,
-            halign=Gtk.Align.CENTER,
-            hexpand=True,
-            vexpand=True,
-            margin_bottom=48,
-            font_size=self.font_size,
-            color="#ffffff",
-        )
-        self.progress.add_css_class("text_bold")
-        self.progress.set_size_request(576, 20)
-        self.set_define_colors()
-
-        header_label = Gtk.Label(css_name="sw_label_title")
-
-        image_cancel = Gtk.Image(css_name="sw_image")
-        image_cancel.set_from_file(IconPath.icon_clear)
-
-        btn_cancel = Gtk.Button(css_name="sw_button", child=image_cancel)
-        btn_cancel.set_tooltip_markup(msg.msg_dict["cancel"])
-        btn_cancel.connect("clicked", self.cancel)
-
-        self.image_control = Gtk.Image(css_name="sw_image")
-        self.image_control.set_from_file(IconPath.icon_pause)
-
-        btn_control = Gtk.Button(css_name="sw_button", child=self.image_control)
-        btn_control.set_tooltip_markup(msg.msg_dict["stop"])
-        btn_control.connect("clicked", self.control)
-
-        box_control = Gtk.Box(
-            css_name="sw+box",
-            orientation=Gtk.Orientation.HORIZONTAL,
-            spacing=8,
-            valign=Gtk.Align.CENTER,
-        )
-        box_control.add_css_class("margin_8")
-        box_control.append(btn_control)
-        box_control.append(btn_cancel)
-
-        if not self.resume_button:
-            btn_control.set_visible(False)
-
-        if not self.close_button:
-            btn_cancel.set_visible(False)
-
-        header = Gtk.HeaderBar(
-            css_name="sw_box",
-            show_title_buttons=False,
-            title_widget=header_label,
-        )
-        header.pack_start(image)
-        header.pack_end(box_control)
-
-        progress_box = Gtk.Box(
-            css_name="sw+box",
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=8,
-            valign=Gtk.Align.END,
-        )
-        progress_box.append(title_label)
-        progress_box.append(subtitle_label)
-        progress_box.append(self.progress)
-
-        grid = Gtk.Grid(css_name="sw_box")
-        grid.set_row_spacing(8)
-        grid.attach(header, 0, 0, 1, 1)
-        grid.attach(progress_box, 0, 1, 1, 1)
-        grid.add_css_class("darkened")
-        grid.add_css_class("shadow_2")
-
-        overlay = Gtk.Overlay(css_name="sw_overlay")
-        overlay.set_child(background)
-        overlay.add_overlay(grid)
-
-        self.window = Gtk.Window(
-            css_name="sw_window",
-            application=self.app,
-            child=overlay,
-            transient_for=self.app.get_active_window(),
-            resizable=False,
-            decorated=False,
-        )
-        self.window.remove_css_class("background")
-        self.window.add_css_class("sw_background")
-        self.window.set_default_size(self.width, self.height)
-        self.window.present()
-
-    def get_height(self):
-        height = int(self.width / 3)
-        if self.cover:
-            img = Image.open(self.cover)
-            w = img.width
-            h = img.height
-            ratio = self.width / w
-            height = int(h * ratio)
-            if (self.width / height) < 2:
-                height = self.width / 2
-
-        return height
-
-    def set_define_colors(self):
-        dcolors = dict()
-        css_provider = self.app.css_provider
-        if css_provider:
-            css_list = css_provider.to_string().splitlines()
-            for x in css_list:
-                if "@define-color sw_" in x:
-                    if len([x.split(" ")[2].strip(";")]) > 0:
-                        dcolors[x.split(" ")[1]] = [x.split(" ")[2].strip(";")][0]
-
-        bg_color = dcolors.get("sw_header_bg_color")
-        invert_progress_color = dcolors.get("sw_invert_progress_color")
-        accent_fg_color = dcolors.get("sw_accent_fg_color")
-
-        if bg_color:
-            self.progress.set_background(bg_color)
-
-        if invert_progress_color and accent_fg_color:
-            self.progress.set_progress_color(invert_progress_color, accent_fg_color)
-            self.progress.set_border_color(accent_fg_color)
-            self.progress.set_shadow_color(accent_fg_color)
-
-    def pulse(self):
-        GLib.timeout_add(100, self.progress.pulse)
-
-    def set_fraction(self, fraction=0):
-        self.progress.set_fraction(fraction)
-
-    def set_text(self, text):
-        self.progress.set_show_text(True)
-        self.progress.set_text(text)
-
-    def control(self, btn):
-        if self.suspended:
-            self.image_control.set_from_file(IconPath.icon_pause)
-            btn.set_tooltip_markup(msg.msg_dict["stop"])
-            self.resume()
-        else:
-            self.image_control.set_from_file(IconPath.icon_start)
-            btn.set_tooltip_markup(msg.msg_dict["run"])
-            self.suspend()
-        self.suspended = not self.suspended
-
-    def suspend(self):
-        if self.data:
-            pid = self.data.pid
-            proc = psutil.Process(pid)
-            children = proc.children(True)
-            for p in children:
-                p.suspend()
-                print(f"Process {p.pid} {p.name()} {p.status()}")
-            proc.suspend()
-            print(f"Process {proc.pid} {proc.name()} {proc.status()}")
-
-    def resume(self):
-        if self.data:
-            pid = self.data.pid
-            proc = psutil.Process(pid)
-            children = proc.children(True)
-            for p in children:
-                p.resume()
-                print(f"Process {p.pid} {p.name()} {p.status()}")
-            proc.resume()
-            print(f"Process {proc.pid} {proc.name()} {proc.status()}")
-
-    def cancel(self, _):
-        if self.data:
-            pid = self.data.pid
-            proc = psutil.Process(pid)
-            children = proc.children(True)
-            for p in children:
-                p.terminate()
-                print(f"Process {p.pid} {p.name()} {p.status()} terminate")
-            proc.terminate()
-            print(f"Process {proc.pid} {proc.name()} {proc.status()} terminate")
-        self.close()
-
-    def close(self):
-        self.window.close()
-
-
 class StartWineGraphicalShell(Gtk.Application):
     """___Building graphical user interface for StartWine___"""
 
@@ -1094,21 +381,41 @@ class StartWineGraphicalShell(Gtk.Application):
         GLib.set_prgname(sw_program_name)
         GLib.set_application_name(sw_program_name)
         self.default_display = Gdk.DisplayManager.get().get_default_display()
+        self.monitors = self.default_display.get_monitors()
+        if self.monitors:
+            self.monitor = self.monitors[0]
+            self.mon_width = self.monitor.get_geometry().width
+            self.mon_height = self.monitor.get_geometry().height
+        else:
+            self.mon_width = 1280
+            self.mon_height = 720
+        self.clipboard = self.default_display.get_clipboard()
+        self.css_provider = Gtk.CssProvider()
+        self.gtk_settings = Gtk.Settings.get_for_display(self.default_display)
+        self.gtk_dpi = self.gtk_settings.props.gtk_xft_dpi
+        if self.gtk_settings.props.gtk_xft_dpi:
+            self.xft_dpi = (self.gtk_dpi / 1024) / 96
+            if self.xft_dpi < 1.0:
+                self.xft_dpi = 1.0
+        else:
+            self.xft_dpi = 1.0
+        self.icon_theme = Gtk.IconTheme.get_for_display(self.default_display)
+        self.icon_theme.add_resource_path(f"{sw_icons}")
+        self.icon_theme.add_search_path(f"{sw_icons}")
+        self.hud_size = SwHudSize().get_hud_size()
         self.root_window = None
         self.get_default().register()
         self.cfg = sw_cfg
-        width = self.cfg.get("width")
-        height = self.cfg.get("height")
-        default_dir = self.cfg.get("default_dir")
-        current_dir = self.cfg.get("current_dir")
         self.mp_event = mp.Event()
-        self.width = int(width) if width else 1280
-        self.height = int(height) if height else 720
-        self.default_dir = default_dir if default_dir else Path.home()
-        self.current_dir = current_dir if current_dir else Path.home()
+        self.width = int(self.cfg.get("width", "1280"))
+        self.height = int(self.cfg.get("height", "720"))
+        self.default_dir = self.cfg.get("default_dir", Path.home())
+        self.default_game_dir = self.cfg.get("default_game_dir", sw_games)
+        self.current_dir = self.cfg.get("current_dir", Path.home())
+        self.colorscheme = self.cfg.get("color_scheme", "dark")
+        self.current_playlist_item = None
         self.flap_locked = True
         self.f_mon_event = list()
-        self.colorscheme = ""
         self.connection = self.get_dbus_connection()
         self.gdbus_node = Gio.DBusNodeInfo.new_for_xml(gdbus_node_sample)
         self.print_info()
@@ -1130,7 +437,8 @@ def sw_activate(swgs):
         params,
         invocation,
     ):
-        print(object_path, interface_name)
+        print(f"{tc.VIOLET2}Object:", tc.GREEN, object_path, tc.END)
+        print(f"{tc.VIOLET2}Interface:", tc.GREEN, interface_name, tc.END)
 
         if method_name == "Message":
             parm = params.unpack()[0]
@@ -1345,7 +653,7 @@ def sw_activate(swgs):
         window.unminimize()
 
         if "--fullscreen" in argv:
-            window.fullscreen_on_monitor(monitor)
+            window.fullscreen_on_monitor(swgs.monitor)
 
         if "--silent" not in argv:
             swgs.root_window.present()
@@ -1405,7 +713,7 @@ def sw_activate(swgs):
             Gdk.KEY_F11,
             Gdk.KEY_F12,
         )
-        if main_stack.get_visible_child_name() != "web_view":
+        if swgs.main_stack.get_visible_child_name() != "web_view":
             if (
                 not (state & Gdk.ModifierType.ALT_MASK)
                 and not (state & Gdk.ModifierType.CONTROL_MASK)
@@ -1413,30 +721,30 @@ def sw_activate(swgs):
             ):
                 if keyval not in f_keys:
                     if key_name == "period" or key_name == "KP_Decimal":
-                        stack_search_path.set_visible_child(box_search)
-                        entry_search.grab_focus()
-                        entry_search.set_text(".")
-                        entry_search.set_position(-1)
+                        swgs.stack_search_path.set_visible_child(swgs.box_search)
+                        swgs.entry_search.grab_focus()
+                        swgs.entry_search.set_text(".")
+                        swgs.entry_search.set_position(-1)
 
                     for letter in letters_list:
                         if key_name in letter:
-                            stack_search_path.set_visible_child(box_search)
-                            entry_search.grab_focus()
-                            entry_search.set_text(key_name)
-                            entry_search.set_position(-1)
+                            swgs.stack_search_path.set_visible_child(swgs.box_search)
+                            swgs.entry_search.grab_focus()
+                            swgs.entry_search.set_text(key_name)
+                            swgs.entry_search.set_position(-1)
 
                     for number in numbers_list:
                         if number in key_name:
-                            stack_search_path.set_visible_child(box_search)
-                            entry_search.grab_focus()
-                            entry_search.set_text(number)
-                            entry_search.set_position(-1)
+                            swgs.stack_search_path.set_visible_child(swgs.box_search)
+                            swgs.entry_search.grab_focus()
+                            swgs.entry_search.set_text(number)
+                            swgs.entry_search.set_position(-1)
 
         if keyval == Gdk.KEY_F1:
             return on_webview(home_page)
 
         if keyval == Gdk.KEY_F2:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 selected = get_selected_item_gfile()
                 parent_file = get_parent_file()
                 if len(selected) > 1:
@@ -1457,7 +765,7 @@ def sw_activate(swgs):
             return on_about()
 
         if keyval == Gdk.KEY_F5:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 parent_file = get_parent_file()
                 if parent_file.get_path() is None:
                     parent_uri = parent_file.get_uri()
@@ -1468,7 +776,7 @@ def sw_activate(swgs):
         if (
             state & all_mask
         ) == Gdk.ModifierType.SHIFT_MASK and keyval == Gdk.KEY_Delete:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 selected = get_selected_item_gfile()
                 parent_file = get_parent_file()
                 if str(get_parent_path()) == str(sw_shortcuts):
@@ -1477,7 +785,7 @@ def sw_activate(swgs):
                     return on_file_remove(selected)
 
         if keyval == Gdk.KEY_Delete:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 selected = get_selected_item_gfile()
                 return on_file_to_trash(selected)
 
@@ -1485,7 +793,7 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_l),
             k_code(Gdk.KEY_L),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 data = get_selected_item_gfile()
                 return on_file_link(data)
 
@@ -1494,15 +802,15 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_T),
             k_code(Gdk.KEY_F12)
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 return on_terminal()
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keycode in (
             k_code(Gdk.KEY_m),
             k_code(Gdk.KEY_M),
         ):
-            if stack_progress_main.get_visible_child() != media_main_grid:
-                stack_progress_main.set_visible_child(media_main_grid)
+            if swgs.stack_progress_main.get_visible_child() != swgs.media_controls:
+                swgs.stack_progress_main.set_visible_child(swgs.media_controls)
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keycode in (
             k_code(Gdk.KEY_e),
@@ -1520,13 +828,13 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_d),
             k_code(Gdk.KEY_D),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 return on_drive()
 
         if (state & all_mask) == (
             Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.CONTROL_MASK
         ) and keyval == Gdk.KEY_Up:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 return on_drive()
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keycode in (
@@ -1550,20 +858,16 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_f),
             k_code(Gdk.KEY_F),
         ):
-            swgs.default_dir = (
-                swgs.cfg.get("default_dir")
-                if swgs.cfg.get("default_dir")
-                else Path.home()
-            )
+            swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
             return on_files(swgs.default_dir)
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_1:
-            set_view_parent_path(left_grid_view)
+            set_view_parent_path(swgs.left_grid_view)
 
-            if scrolled_left_files.get_child().get_name() != "left_column_view":
+            if swgs.scrolled_left_files.get_child().get_name() != "left_column_view":
                 add_column_view()
             else:
-                scrolled_left_files.set_child(left_grid_view)
+                swgs.scrolled_left_files.set_child(swgs.left_grid_view)
 
             return on_files(Path(get_parent_file().get_path()))
 
@@ -1607,7 +911,7 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_n),
             k_code(Gdk.KEY_N),
         ):
-            if main_stack.get_visible_child() == overlay_web:
+            if swgs.main_stack.get_visible_child() == swgs.overlay_web:
                 add_webview(home_page)
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Up:
@@ -1623,27 +927,27 @@ def sw_activate(swgs):
             return on_sidebar()
 
         if keyval == Gdk.KEY_Escape:
-            if stack_search_path.get_visible_child() != box_path:
-                entry_search.delete_text(0, -1)
-                stack_search_path.set_visible_child(box_path)
+            if swgs.stack_search_path.get_visible_child() != swgs.box_path:
+                swgs.entry_search.delete_text(0, -1)
+                swgs.stack_search_path.set_visible_child(swgs.box_path)
 
             if (
-                main_overlay.get_last_child().get_name() == "virtual_keyboard"
+                swgs.main_overlay.get_last_child().get_name() == "virtual_keyboard"
                 and swgs.virtual_keyboard.get_visible()
             ):
                 swgs.virtual_keyboard.set_visible(False)
 
-            elif video_player.get_visible():
+            elif swgs.video_player.get_visible():
                 return on_video()
 
-            elif btn_back_main.get_visible():
+            elif swgs.btn_back_main.get_visible():
                 return on_back_main()
 
-            elif sidebar_revealer.get_reveal_child():
+            elif swgs.sidebar_revealer.get_reveal_child():
                 return on_sidebar()
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Return:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 data = get_selected_item_gfile()
                 on_file_properties()
                 if len(data) == 0:
@@ -1673,104 +977,104 @@ def sw_activate(swgs):
         if (
             state & all_mask
         ) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_Menu:
-            return cb_btn_view_header_menu(btn_header_menu)
+            return cb_btn_view_header_menu(swgs.btn_header_menu)
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Menu:
             return on_playlist()
 
         if keyval == Gdk.KEY_Menu:
             if (
-                main_stack.get_visible_child_name() == "files"
-                or main_stack.get_visible_child_name() == "shortcuts"
+                swgs.main_stack.get_visible_child_name() == "files"
+                or swgs.main_stack.get_visible_child_name() == "shortcuts"
             ):
                 return show_item_context()
             else:
-                return cb_btn_view_more(btn_more)
+                return cb_btn_view_more(swgs.btn_more)
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keycode in (
             k_code(Gdk.KEY_a),
             k_code(Gdk.KEY_A),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 grid_view = get_list_view()
                 grid_view.get_model().select_all()
 
         if (state & all_mask) == (
             Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.CONTROL_MASK
         ) and keyval == Gdk.KEY_space:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() + scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() + scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() + scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() + scale_step
                     )
 
         if (state & all_mask) == (
             Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.CONTROL_MASK
         ) and keyval == Gdk.KEY_BackSpace:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() - scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() - scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() - scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() - scale_step
                     )
 
         if (
             state & all_mask
         ) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_KP_Add:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() + scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() + scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() + scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() + scale_step
                     )
 
         if (
             state & all_mask
         ) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_KP_Subtract:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() - scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() - scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() - scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() - scale_step
                     )
 
         if (
             state & all_mask
         ) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_equal:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() + scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() + scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() + scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() + scale_step
                     )
 
         if (
             state & all_mask
         ) == Gdk.ModifierType.CONTROL_MASK and keyval == Gdk.KEY_minus:
-            if main_stack.get_visible_child() == files_view_grid:
-                if Path(entry_path.get_name()) == sw_shortcuts:
-                    btn_scale_shortcuts.set_value(
-                        btn_scale_shortcuts.get_value() - scale_step
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+                if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                    swgs.btn_scale_shortcuts.set_value(
+                        swgs.btn_scale_shortcuts.get_value() - scale_step
                     )
                 else:
-                    btn_scale_icons.set_value(
-                        btn_scale_icons.get_value() - scale_step
+                    swgs.btn_scale_icons.set_value(
+                        swgs.btn_scale_icons.get_value() - scale_step
                     )
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keycode in (
@@ -1789,21 +1093,21 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_h),
             k_code(Gdk.KEY_H),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 return on_hidden_files()
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keycode in (
             k_code(Gdk.KEY_l),
             k_code(Gdk.KEY_L),
         ):
-            stack_search_path.set_visible_child(box_side)
-            entry_path.grab_focus()
+            swgs.stack_search_path.set_visible_child(swgs.box_side)
+            swgs.entry_path.grab_focus()
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keycode in (
             k_code(Gdk.KEY_n),
             k_code(Gdk.KEY_N),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 parent_file = get_parent_file()
                 if parent_file.get_path() is not None:
                     return on_create_dir()
@@ -1812,7 +1116,7 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_c),
             k_code(Gdk.KEY_C),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 data = get_selected_item_gfile()
                 if data is not None:
                     return on_file_copy(data)
@@ -1821,14 +1125,14 @@ def sw_activate(swgs):
             k_code(Gdk.KEY_v),
             k_code(Gdk.KEY_V),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 return on_file_paste()
 
         if (state & all_mask) == Gdk.ModifierType.CONTROL_MASK and keycode in (
             k_code(Gdk.KEY_x),
             k_code(Gdk.KEY_X),
         ):
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 data = get_selected_item_gfile()
                 return on_file_cut(data)
 
@@ -1844,13 +1148,13 @@ def sw_activate(swgs):
             return on_stop()
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Left:
-            if main_stack.get_visible_child_name() == "startapp_page":
+            if swgs.main_stack.get_visible_child_name() == "startapp_page":
                 return cb_btn_prev_shortcut(None)
             else:
                 return on_prev()
 
         if (state & all_mask) == Gdk.ModifierType.ALT_MASK and keyval == Gdk.KEY_Right:
-            if main_stack.get_visible_child_name() == "startapp_page":
+            if swgs.main_stack.get_visible_child_name() == "startapp_page":
                 return cb_btn_next_shortcut(None)
             else:
                 return on_next()
@@ -1891,6 +1195,10 @@ def sw_activate(swgs):
                 and "KEY_LEFTSHIFT" in str(key0)
                 and "KEY_K" in str(key1)
             ):
+                kc_dict.clear()
+                on_stop()
+
+            if "BTN_TL" in str(mod) and "BTN_THUMBL" in str(key0) and "BTN_B" in str(key1):
                 kc_dict.clear()
                 on_stop()
 
@@ -1943,15 +1251,17 @@ def sw_activate(swgs):
 
         return True
 
-    def cb_ctrl_lclick_parent(_, _n_press, _x, _y):
+    def cb_ctrl_lclick_parent(self, n_press, x, y):
         """___left click on parent window___"""
 
-        if (terminal_revealer.get_reveal_child()
-                and terminal_stack.get_visible_child() == swgs.terminal):
+        _ = self, n_press, x, y
+
+        if (swgs.terminal_revealer.get_reveal_child()
+                and swgs.terminal_stack.get_visible_child() == swgs.terminal):
 
             swgs.terminal.set_visible(False)
-            terminal_revealer.set_reveal_child(False)
-            files_view_grid.set_position(-1)
+            swgs.terminal_revealer.set_reveal_child(False)
+            swgs.files_view_grid.set_position(-1)
 
     def cb_ctrl_motion_headerbar(_, x, y, data):
         """______"""
@@ -1962,20 +1272,20 @@ def sw_activate(swgs):
         if getenv("SW_AUTO_HIDE_TOP_HEADER") == "1":
             if (
                 y <= 32
-                or stack_search_path.get_visible_child() == box_search
-                or stack_search_path.get_visible_child() == box_web
+                or swgs.stack_search_path.get_visible_child() == swgs.box_search
+                or swgs.stack_search_path.get_visible_child() == swgs.box_web
             ):
-                top_headerbar_revealer.set_reveal_child(True)
+                swgs.top_headerbar_revealer.set_reveal_child(True)
 
             elif y > 32:
-                top_headerbar_revealer.set_reveal_child(False)
+                swgs.top_headerbar_revealer.set_reveal_child(False)
 
         if getenv("SW_AUTO_HIDE_BOTTOM_HEADER") == "1":
-            if y >= (data.get_height() - 32) or progress_main.get_visible():
-                bottom_headerbar_revealer.set_reveal_child(True)
+            if y >= (data.get_height() - 32) or swgs.progress_main.get_visible():
+                swgs.bottom_headerbar_revealer.set_reveal_child(True)
 
             else:
-                bottom_headerbar_revealer.set_reveal_child(False)
+                swgs.bottom_headerbar_revealer.set_reveal_child(False)
 
     def cb_ctrl_key_term(_, keyval, keycode, state, vte):
         """___vte key press events___"""
@@ -2032,13 +1342,13 @@ def sw_activate(swgs):
     def cb_terminal_changed(_, pid, error, data):
         """___vte pid___"""
         if pid:
-            print("VtePid:", pid)
+            print(f"{tc.VIOLET2}VtePid:", tc.GREEN, pid, tc.END)
 
         if error:
-            print("VteError:", error)
+            print(f"{tc.RED}VteError:", error, tc.END)
 
         if data:
-            print("VteData:", data)
+            print(f"{tc.VIOLET2}VteData:", tc.GREEN, data, tc.END)
 
     def overlay_info(_, title, message, icon, response, timer):
         """___dialog info widget for text message in overlay widget___"""
@@ -2046,49 +1356,48 @@ def sw_activate(swgs):
         def timer_finish(q):
             q.append("close")
 
-        def close(grid_info):
-            """___remove overlay info message___"""
-
-            grid_info.set_visible(False)
+        def close(widget):
+            """___hide overlay info message___"""
+            widget.set_visible(False)
 
         def cb_btn_exit(_):
             """___remove overlay info message___"""
-            close(grid_info)
+            close(swgs.grid_info)
 
         if title is None:
             title = f"{sw_program_name} INFO"
 
-        title_info.set_label(title)
+        swgs.title_info.set_label(title)
 
         if message is None:
-            label_info.set_visible(False)
+            swgs.label_info.set_visible(False)
         else:
-            label_info.set_visible(True)
-            label_info.set_label(str(message))
+            swgs.label_info.set_visible(True)
+            swgs.label_info.set_label(str(message))
 
         if icon is not None:
-            image_info.set_from_file(icon)
+            swgs.image_info.set_from_file(icon)
         else:
-            image_info.set_from_file(None)
+            swgs.image_info.set_from_file(None)
 
         if response is not None:
-            btn_info_response.set_visible(True)
-            btn_info_response.connect("clicked", response)
+            swgs.btn_info_response.set_visible(True)
+            swgs.btn_info_response.connect("clicked", response)
         else:
-            btn_info_response.set_visible(False)
+            swgs.btn_info_response.set_visible(False)
 
         if timer is not None:
             q = []
             t = Timer(timer, timer_finish, args=[q])
             t.start()
-            GLib.timeout_add(1000, check_alive, t, close, grid_info, None)
+            GLib.timeout_add(1000, check_alive, t, close, swgs.grid_info, None)
 
-        btn_info_exit.connect("clicked", cb_btn_exit)
-        grid_info.set_visible(True)
+        swgs.btn_info_exit.connect("clicked", cb_btn_exit)
+        swgs.grid_info.set_visible(True)
 
     def progress_on_thread(bar, thread, info):
         if thread.is_alive():
-            stack_progress_main.set_visible_child(progress_main_grid)
+            swgs.stack_progress_main.set_visible_child(swgs.progress_main_grid)
             bar.set_visible(True)
             bar.pulse()
             environ["FRAGMENT_NUM"] = f"{len(fragments_list) - 1}"
@@ -2097,7 +1406,7 @@ def sw_activate(swgs):
             bar.set_fraction(0.0)
             bar.set_show_text(False)
             bar.set_visible(False)
-            stack_progress_main.set_visible_child(stack_panel)
+            swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
 
             if getenv("FRAGMENT_INDEX") is not None:
                 environ["FRAGMENT_NUM"] = str(getenv("FRAGMENT_INDEX"))
@@ -2115,19 +1424,19 @@ def sw_activate(swgs):
                 environ["SW_EXEC"] = ""
 
             if info is not None:
-                overlay_info(main_overlay, None, info, None, None, 3)
+                overlay_info(swgs.main_overlay, None, info, None, None, 3)
 
             return False
 
     def cb_btn_search(_):
         """___show search entry widget___"""
 
-        stack_search_path.set_visible_child(box_search)
-        if main_overlay.get_last_child() == grid_info:
-            add_virtual_keyboard(entry_search)
+        swgs.stack_search_path.set_visible_child(swgs.box_search)
+        if swgs.main_overlay.get_last_child() == swgs.grid_info:
+            add_virtual_keyboard(swgs.entry_search)
 
         if rc_data.get("device_connected"):
-            swgs.virtual_keyboard.set_input_widget(entry_search)
+            swgs.virtual_keyboard.set_input_widget(swgs.entry_search)
             swgs.virtual_keyboard.set_visible(True)
 
             if swgs.width > 784:
@@ -2140,17 +1449,17 @@ def sw_activate(swgs):
     def cb_entry_search_changed(self):
         """___filter list items when search___"""
 
-        wv_main = main_stack.get_visible_child().get_name()
+        wv_main = swgs.main_stack.get_visible_child().get_name()
         parent_file = get_parent_file()
 
         if parent_file is not None:
             if wv_main == vw_dict["shortcuts"]:
-                if main_stack.get_visible_child() == files_view_grid:
+                if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                     if parent_file.get_path() is not None:
                         on_view_search()
                     else:
                         overlay_info(
-                            main_overlay,
+                            swgs.main_overlay,
                             None,
                             msg.msg_dict["action_not_supported"],
                             None,
@@ -2159,12 +1468,12 @@ def sw_activate(swgs):
                         )
 
             elif wv_main == vw_dict["files"]:
-                if main_stack.get_visible_child() == files_view_grid:
+                if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                     if parent_file.get_path() is not None:
                         on_view_search()
                     else:
                         overlay_info(
-                            main_overlay,
+                            swgs.main_overlay,
                             None,
                             msg.msg_dict["action_not_supported"],
                             None,
@@ -2173,14 +1482,14 @@ def sw_activate(swgs):
                         )
 
             elif wv_main == vw_dict["gog_data"]:
-                if main_stack.get_visible_child() == scrolled_gog_data:
+                if swgs.main_stack.get_visible_child() == swgs.scrolled_gog_data:
                     gog_list = [str(x) for x in sw_gog_icons.iterdir()]
                     swgs.gog_flow.set_filter_func(on_flowbox_search_filter, gog_list)
                     if self.get_text() == "" and swgs.gog_installed_filter.get_active():
                         swgs.gog_flow.set_filter_func(on_flowbox_gog_filter)
 
             elif wv_main == vw_dict["epic_data"]:
-                if main_stack.get_visible_child() == scrolled_epic_data:
+                if swgs.main_stack.get_visible_child() == swgs.scrolled_epic_data:
                     epic_list = [str(x) for x in sw_epic_icons.iterdir()]
                     swgs.epic_flow.set_filter_func(on_flowbox_search_filter, epic_list)
                     if (
@@ -2190,17 +1499,17 @@ def sw_activate(swgs):
                         swgs.epic_flow.set_filter_func(on_flowbox_epic_filter)
 
             elif wv_main == vw_dict["install_launchers"]:
-                if main_stack.get_visible_child() == scrolled_install_launchers:
+                if swgs.main_stack.get_visible_child() == swgs.scrolled_install_launchers:
                     swgs.launchers_flow.set_filter_func(
                         on_flowbox_search_filter, launchers_list
                     )
 
             elif wv_main == vw_dict["startapp_page"]:
-                if stack_settings.get_visible_child() == scrolled_launch_settings:
+                if swgs.stack_settings.get_visible_child() == swgs.scrolled_launch_settings:
                     ls_names = lp_title + switch_labels
                     swgs.launch_flow.set_filter_func(on_flowbox_search_filter, ls_names)
 
-                elif stack_settings.get_visible_child() == scrolled_mangohud_settings:
+                elif swgs.stack_settings.get_visible_child() == swgs.scrolled_mangohud_settings:
                     swgs.mangohud_flow.set_filter_func(
                         on_flowbox_search_filter, check_mh_labels
                     )
@@ -2208,13 +1517,13 @@ def sw_activate(swgs):
                         on_flowbox_search_filter, mh_colors_description
                     )
 
-                elif stack_settings.get_visible_child() == scrolled_vkbasalt_settings:
+                elif swgs.stack_settings.get_visible_child() == swgs.scrolled_vkbasalt_settings:
                     swgs.vkbasalt_flow.set_filter_func(
                         on_flowbox_search_filter, vkbasalt_dict
                     )
 
             elif wv_main == vw_dict["winetricks"]:
-                if main_stack.get_visible_child() == scrolled_winetricks:
+                if swgs.main_stack.get_visible_child() == swgs.scrolled_winetricks:
                     if swgs.stack_tabs.get_visible_child() == swgs.scrolled_dll:
                         on_winetricks_search(swgs.list_store_dll_0, dll_dict)
                     elif swgs.stack_tabs.get_visible_child() == swgs.scrolled_fonts:
@@ -2223,15 +1532,15 @@ def sw_activate(swgs):
     def cb_entry_search_stop(self):
         """___stop and hide search when press Escape___"""
 
-        if stack_search_path.get_visible_child() == box_search:
+        if swgs.stack_search_path.get_visible_child() == swgs.box_search:
             self.delete_text(0, -1)
-            stack_search_path.set_visible_child(box_path)
+            swgs.stack_search_path.set_visible_child(swgs.box_path)
 
     def on_view_search():
         """___recursive search for files in the current directory___"""
 
-        find = entry_search.get_text().lower()
-        start_path = Path(entry_path.get_name())
+        find = swgs.entry_search.get_text().lower()
+        start_path = Path(swgs.entry_path.get_name())
         paned_store = get_list_store()
         dir_list = get_dir_list()
 
@@ -2289,7 +1598,7 @@ def sw_activate(swgs):
         def clear():
             """___terminate all when thread is dead and search is done___"""
 
-            find = entry_search.get_text().lower()
+            find = swgs.entry_search.get_text().lower()
 
             if len(find) <= 1:
                 x_hidden_files = getenv("SW_HIDDEN_FILES")
@@ -2314,7 +1623,7 @@ def sw_activate(swgs):
                     )
                     timeout_list.append(timeout_info)
 
-        if stack_search_path.get_visible_child() == box_search:
+        if swgs.stack_search_path.get_visible_child() == swgs.box_search:
             if start_path:
                 if len(find) <= 1:
                     search_is_empty.clear()
@@ -2349,12 +1658,10 @@ def sw_activate(swgs):
                     else:
                         thread_get_found = Thread(target=get_found)
                         thread_get_found.start()
-                        # progress_main.set_show_text(True)
-                        # progress_main.set_text(progress_dict["search"])
                         GLib.timeout_add(
                             100,
                             progress_on_thread,
-                            progress_main,
+                            swgs.progress_main,
                             thread_get_found,
                             None,
                         )
@@ -2367,7 +1674,7 @@ def sw_activate(swgs):
             if fb_child.get_name() in str(line):
                 fb_name = [line]
 
-        find = entry_search.get_text()
+        find = swgs.entry_search.get_text()
 
         for line in fb_name:
             if find.lower() in line.lower():
@@ -2393,7 +1700,7 @@ def sw_activate(swgs):
         """___search item in winetricks list___"""
 
         w_log = get_dll_info(get_pfx_path())
-        find = entry_search.get_text()
+        find = swgs.entry_search.get_text()
         found = [line for line in list(x_dict) if find.lower() in line.lower()]
 
         if len(find) <= 1:
@@ -2483,13 +1790,13 @@ def sw_activate(swgs):
 
     def cb_btn_path(_):
         """___show path bar widget___"""
-        stack_search_path.set_visible_child(box_path)
-        if main_overlay.get_last_child().get_name() == "virtual_keyboard":
+        swgs.stack_search_path.set_visible_child(swgs.box_path)
+        if swgs.main_overlay.get_last_child().get_name() == "virtual_keyboard":
             swgs.virtual_keyboard.set_visible(False)
 
     def cb_btn_back_path(_):
         """___show path bar widget___"""
-        stack_search_path.set_visible_child(box_path)
+        swgs.stack_search_path.set_visible_child(swgs.box_path)
 
     def cb_entry_path_activate(self):
         """___activate found list items___"""
@@ -2497,14 +1804,15 @@ def sw_activate(swgs):
         path = Path(self.get_name())
         return on_files(path)
 
-    def cb_ctrl_scroll_path(self, _x, y):
+    def cb_ctrl_scroll_path(self, x, y):
         """___mouse scroll event to scroll path bar___"""
 
+        _ = x
         if self.get_unit() == Gdk.ScrollUnit.WHEEL:
             if y == -1.0:
-                hadjustment_path.set_value(0)
+                swgs.hadjustment_path.set_value(0)
             elif y == 1.0:
-                hadjustment_path.set_value(1000)
+                swgs.hadjustment_path.set_value(1000)
 
     def create_web_view():
         """___Create new web page in web view___"""
@@ -2573,7 +1881,7 @@ def sw_activate(swgs):
         title_box.append(image)
         title_box.append(label)
         title_box.append(button)
-        notebook_web.append_page(scrolled_webview, title_box)
+        swgs.notebook_web.append_page(scrolled_webview, title_box)
 
         webview.connect("load-changed", cb_webview_load_changed)
         webview.connect("decide-policy", cb_webview_decide_policy)
@@ -2591,17 +1899,17 @@ def sw_activate(swgs):
     def update_web_page_tab(url, load, favicon):
         """___load new url on current webview page___"""
 
-        if notebook_web.get_nth_page(0) is None:
+        if swgs.notebook_web.get_nth_page(0) is None:
             create_web_view()
 
-        if not scrolled_login_page.get_child():
+        if not swgs.scrolled_login_page.get_child():
             add_login_page()
 
-        if stack_web.get_visible_child() == scrolled_login_page:
-            stack_web.set_visible_child(overlay_web)
+        if swgs.stack_web.get_visible_child() == swgs.scrolled_login_page:
+            swgs.stack_web.set_visible_child(swgs.overlay_web)
 
-        page_num = notebook_web.get_current_page()
-        page = notebook_web.get_nth_page(page_num)
+        page_num = swgs.notebook_web.get_current_page()
+        page = swgs.notebook_web.get_nth_page(page_num)
         webview = page.get_child().get_child()
 
         title_box = Gtk.Box(
@@ -2626,7 +1934,7 @@ def sw_activate(swgs):
         title_box.append(label)
         title_box.append(button)
 
-        notebook_web.set_tab_label(page, title_box)
+        swgs.notebook_web.set_tab_label(page, title_box)
 
         if load is not None:
             webview.load_uri(url)
@@ -2647,44 +1955,44 @@ def sw_activate(swgs):
     def on_webview(url):
         """___load url on webview page___"""
 
-        stack_web.set_visible_child(overlay_web)
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
-        btn_back_main.set_visible(True)
+        swgs.stack_web.set_visible_child(swgs.overlay_web)
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
+        swgs.btn_back_main.set_visible(True)
 
-        if notebook_web.get_nth_page(0) is None:
+        if swgs.notebook_web.get_nth_page(0) is None:
             create_web_view()
 
-        if not scrolled_login_page.get_child():
+        if not swgs.scrolled_login_page.get_child():
             add_login_page()
 
-        if stack_web.get_visible_child() == scrolled_login_page:
-            stack_web.set_visible_child(overlay_web)
+        if swgs.stack_web.get_visible_child() == swgs.scrolled_login_page:
+            swgs.stack_web.set_visible_child(swgs.overlay_web)
 
-        webview = notebook_web.get_nth_page(0).get_child().get_child()
+        webview = swgs.notebook_web.get_nth_page(0).get_child().get_child()
         webview.load_uri(url)
 
-        stack_search_path.set_visible_child(box_web)
+        swgs.stack_search_path.set_visible_child(swgs.box_web)
 
-        set_settings_widget(main_stack, vw_dict["web_view"], None)
+        set_settings_widget(swgs.main_stack, vw_dict["web_view"], None)
 
         if not swgs.root_window.is_visible():
             swgs.root_window.set_visible(True)
 
     def add_webview(url):
         """___add new webview widget___"""
-        if stack_web.get_visible_child() == scrolled_login_page:
-            stack_web.set_visible_child(overlay_web)
+        if swgs.stack_web.get_visible_child() == swgs.scrolled_login_page:
+            swgs.stack_web.set_visible_child(swgs.overlay_web)
 
-        if not scrolled_login_page.get_child():
+        if not swgs.scrolled_login_page.get_child():
             add_login_page()
 
-        if stack_web.get_visible_child() == scrolled_login_page:
-            stack_web.set_visible_child(overlay_web)
+        if swgs.stack_web.get_visible_child() == swgs.scrolled_login_page:
+            swgs.stack_web.set_visible_child(swgs.overlay_web)
 
         create_web_view()
-        num_pages = notebook_web.get_n_pages()
-        notebook_web.set_current_page(num_pages - 1)
-        webview = notebook_web.get_nth_page(num_pages - 1).get_child().get_child()
+        num_pages = swgs.notebook_web.get_n_pages()
+        swgs.notebook_web.set_current_page(num_pages - 1)
+        webview = swgs.notebook_web.get_nth_page(num_pages - 1).get_child().get_child()
         webview.load_uri(url)
 
     def cb_web_resource_load_started(_, resource, request):
@@ -2724,7 +2032,7 @@ def sw_activate(swgs):
     def web_search(self):
         """___web search activate___"""
 
-        stack_web.set_visible_child(overlay_web)
+        swgs.stack_web.set_visible_child(swgs.overlay_web)
         buffer = self.get_buffer()
         url = buffer.get_text()
 
@@ -2763,7 +2071,7 @@ def sw_activate(swgs):
                 code = uri.split("code=")
                 if len(code) > 1:
                     token = code[1].split("&")[0]
-                    bar = UpdateContentWindow(
+                    bar = SwUpdateContentWindow(
                         app=swgs,
                         icon=IconPath.icon_gog_logo,
                         cover=IconPath.icon_gog_art,
@@ -2786,7 +2094,7 @@ def sw_activate(swgs):
 
                 on_save_page(self, str(sw_fm_cache.joinpath("page.html")))
 
-                bar = UpdateContentWindow(
+                bar = SwUpdateContentWindow(
                     app=swgs,
                     icon=IconPath.icon_epic_logo,
                     cover=IconPath.icon_epic_art,
@@ -2805,7 +2113,7 @@ def sw_activate(swgs):
                 uri = uri.rstrip("/")
 
             format_uri = WebKit.uri_for_display(uri)
-            entry_web.set_text(uri)
+            swgs.entry_web.set_text(uri)
             favicon = self.get_favicon()
 
             if favicon is not None:
@@ -2826,8 +2134,8 @@ def sw_activate(swgs):
         if not sw_fm_cache.joinpath("page.html").exists():
             return True
         else:
-            page_num = notebook_web.get_current_page()
-            notebook_web.remove_page(page_num)
+            page_num = swgs.notebook_web.get_current_page()
+            swgs.notebook_web.remove_page(page_num)
             return False
 
     def on_epic_access_complete(win):
@@ -2855,7 +2163,7 @@ def sw_activate(swgs):
             except (OSError, IOError, PermissionError) as e:
                 print(f"{tc.RED}{e}{tc.END}")
 
-        scrolled_epic_data.set_child(None)
+        swgs.scrolled_epic_data.set_child(None)
         return on_epic_auth()
 
     def cb_update_epic_data(_):
@@ -2882,7 +2190,7 @@ def sw_activate(swgs):
     def on_update_epic_data():
         """___update epic games library data___"""
 
-        bar = UpdateContentWindow(
+        bar = SwUpdateContentWindow(
             app=swgs,
             icon=IconPath.icon_epic_logo,
             cover=IconPath.icon_epic_art,
@@ -2928,8 +2236,8 @@ def sw_activate(swgs):
     def close_gog_auth_tab():
         """___close webview tab when auth completed___"""
 
-        page_num = notebook_web.get_current_page()
-        notebook_web.remove_page(page_num)
+        page_num = swgs.notebook_web.get_current_page()
+        swgs.notebook_web.remove_page(page_num)
         return False
 
     def on_gog_access_complete(bar):
@@ -2938,7 +2246,7 @@ def sw_activate(swgs):
         bar.close()
         on_gog_data(update=True)
         message = msg.msg_dict["update_completed"]
-        overlay_info(main_overlay, None, message, None, None, 5)
+        overlay_info(swgs.main_overlay, None, message, None, None, 5)
 
     def cb_gog_logout(_):
         """___logout from gog games account___"""
@@ -2955,7 +2263,7 @@ def sw_activate(swgs):
             except (OSError, IOError, PermissionError) as e:
                 print(f"{tc.RED}{e}{tc.END}")
 
-        scrolled_gog_data.set_child(None)
+        swgs.scrolled_gog_data.set_child(None)
         return on_gog_auth()
 
     def cb_update_gog_data(_):
@@ -2982,7 +2290,7 @@ def sw_activate(swgs):
     def on_update_gog_data():
         """___update epic games library data___"""
 
-        bar = UpdateContentWindow(
+        bar = SwUpdateContentWindow(
             app=swgs,
             icon=IconPath.icon_gog_logo,
             cover=IconPath.icon_gog_art,
@@ -3079,20 +2387,20 @@ def sw_activate(swgs):
                     func,
                 )
                 message = f"Download to {self.get_destination()} completed"
-                return overlay_info(main_overlay, None, message, None, None, 5)
+                return overlay_info(swgs.main_overlay, None, message, None, None, 5)
             else:
                 cb_specify_data_location(cache)
                 message = f"Download to {self.get_destination()} completed"
-                return overlay_info(main_overlay, None, message, None, None, 5)
+                return overlay_info(swgs.main_overlay, None, message, None, None, 5)
         else:
             message = f"Downloaded file not exists, try again..."
-            return overlay_info(main_overlay, None, message, None, None, 5)
+            return overlay_info(swgs.main_overlay, None, message, None, None, 5)
 
     def cb_download_failed(_, gerror):
         """___signal is emitted when an error occurs during the download operation___"""
         if gerror:
             print(gerror.message)
-            # return overlay_info(main_overlay, None, error, None, None, 5)
+            # return overlay_info(swgs.main_overlay, None, error, None, None, 5)
 
     def cb_download_create_destination(_, destination):
         """___Notify that destination file has been created successfully at destination___"""
@@ -3133,24 +2441,26 @@ def sw_activate(swgs):
             if not decision.is_mime_type_supported():
                 decision.download()
 
-    def cb_webview_mouse_target_changed(_, hit_test_result, _modifiers):
+    def cb_webview_mouse_target_changed(self, hit_test_result, modifiers):
         """___when the mouse cursor moves over an web page element___"""
 
+        _ = self, modifiers
+
         if hit_test_result.get_link_uri() is not None:
-            label_overlay.set_visible(True)
-            label_overlay.set_label(hit_test_result.get_link_uri())
+            swgs.label_overlay.set_visible(True)
+            swgs.label_overlay.set_label(hit_test_result.get_link_uri())
             swgs.hit_test_uri = hit_test_result.get_link_uri()
         else:
             swgs.hit_test_uri = None
-            label_overlay.set_visible(False)
+            swgs.label_overlay.set_visible(False)
 
     def cb_web_page_close(_, webview):
         """___closing a web page tab___"""
 
         webview.terminate_web_process()
         webview.try_close()
-        page_num = notebook_web.get_current_page()
-        notebook_web.remove_page(page_num)
+        page_num = swgs.notebook_web.get_current_page()
+        swgs.notebook_web.remove_page(page_num)
 
     def cb_paned_cycle_child_focus(self, reversed):
         """___Emitted to cycle the focus between the children of the paned.___"""
@@ -3163,11 +2473,11 @@ def sw_activate(swgs):
     def on_paned_files_view():
         """___paned files grid view___"""
 
-        if paned_grid_view.get_end_child() is not None:
-            paned_grid_view.set_end_child(None)
+        if swgs.paned_grid_view.get_end_child() is not None:
+            swgs.paned_grid_view.set_end_child(None)
         else:
             right_grid_factory = Gtk.SignalListItemFactory()
-            right_list_model = Gtk.MultiSelection.new(right_list_store)
+            right_list_model = Gtk.MultiSelection.new(swgs.right_list_store)
 
             right_grid_view = Gtk.GridView(
                 name="right_grid_view", css_name="sw_gridview"
@@ -3199,16 +2509,16 @@ def sw_activate(swgs):
             ctrl_drag_source_.connect("drag-end", cb_ctrl_drag_end)
             ctrl_drag_source_.connect("drag-cancel", cb_ctrl_drag_cancel)
 
-            ctrl_drop_target = Gtk.DropTarget()
+            ctrl_drop_target_ = Gtk.DropTarget()
             types = (Gdk.FileList, Gio.File)
             # action_copy = Gdk.DragAction.COPY
             action_move = Gdk.DragAction.MOVE
             # action_ask = Gdk.DragAction.ASK
 
-            ctrl_drop_target.set_gtypes(types)
-            ctrl_drop_target.set_actions(action_move)
-            ctrl_drop_target.set_preload(True)
-            ctrl_drop_target.connect("drop", cb_ctrl_drop_target)
+            ctrl_drop_target_.set_gtypes(types)
+            ctrl_drop_target_.set_actions(action_move)
+            ctrl_drop_target_.set_preload(True)
+            ctrl_drop_target_.connect("drop", cb_ctrl_drop_target)
 
             ctrl_right_view_motion = Gtk.EventControllerMotion()
             # ctrl_right_view_motion.connect("enter", cb_ctrl_right_view_motion)
@@ -3232,15 +2542,11 @@ def sw_activate(swgs):
                 halign=Gtk.Align.FILL,
                 child=right_grid_view,
             )
-            paned_grid_view.set_end_child(scrolled_right_files)
+            swgs.paned_grid_view.set_end_child(scrolled_right_files)
 
-            right_dir_list.set_file(Gio.File.new_for_path(swgs.default_dir))
+            swgs.right_dir_list.set_file(Gio.File.new_for_path(swgs.default_dir))
             set_view_parent_path(right_grid_view)
-            swgs.default_dir = (
-                swgs.cfg.get("default_dir")
-                if swgs.cfg.get("default_dir")
-                else Path.home()
-            )
+            swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
             return on_files(swgs.default_dir)
 
     def on_files(path):
@@ -3248,24 +2554,24 @@ def sw_activate(swgs):
 
         timeout_list_clear(None)
         on_show_hidden_widgets(vw_dict["files"])
-        if stack_sidebar.get_visible_child() == frame_main:
-            btn_back_main.set_visible(False)
+        if swgs.stack_sidebar.get_visible_child() == swgs.frame_main:
+            swgs.btn_back_main.set_visible(False)
 
         if Path(path).is_dir():
             try:
                 update_grid_view(path)
             except PermissionError as e:
-                return overlay_info(main_overlay, None, e, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, e, None, None, 3)
             else:
                 swgs.terminal.feed_child(f'cd "{str(path)}" && clear\n'.encode("UTF-8"))
 
-        main_stack.set_visible_child(files_view_grid)
-        scrolled_left_files.set_min_content_width(mon_width * 0.2)
-        scrolled_left_files.set_min_content_height(240)
-        scrolled_right_files = paned_grid_view.get_end_child()
+        swgs.main_stack.set_visible_child(swgs.files_view_grid)
+        swgs.scrolled_left_files.set_min_content_width(swgs.mon_width * 0.2)
+        swgs.scrolled_left_files.set_min_content_height(240)
+        scrolled_right_files = swgs.paned_grid_view.get_end_child()
 
         if scrolled_right_files is not None:
-            scrolled_right_files.set_min_content_width(mon_width * 0.2)
+            scrolled_right_files.set_min_content_width(swgs.mon_width * 0.2)
             scrolled_right_files.set_min_content_height(240)
 
         update_color_scheme()
@@ -3288,76 +2594,67 @@ def sw_activate(swgs):
             try:
                 update_grid_view(parent_file.get_path())
             except PermissionError as e:
-                overlay_info(main_overlay, None, e, None, None, 3)
+                overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             try:
                 update_grid_view_uri(parent_file.get_uri())
             except PermissionError as e:
-                overlay_info(main_overlay, None, e, None, None, 3)
+                overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
     def on_terminal():
         """___show or hide terminal___"""
 
-        if terminal_revealer.get_reveal_child():
-            scrolled_gvol.set_visible(False)
+        if swgs.terminal_revealer.get_reveal_child():
+            swgs.scrolled_gvol.set_visible(False)
             swgs.terminal.set_visible(False)
-            video_player.set_visible(False)
-            terminal_revealer.set_reveal_child(False)
-            files_view_grid.set_position(-1)
+            swgs.video_player.set_visible(False)
+            swgs.terminal_revealer.set_reveal_child(False)
+            swgs.files_view_grid.set_position(-1)
         else:
             swgs.terminal.set_visible(True)
-            terminal_stack.set_visible_child(swgs.terminal)
-            terminal_revealer.set_reveal_child(True)
-            files_view_grid.set_position(0)
+            swgs.terminal_stack.set_visible_child(swgs.terminal)
+            swgs.terminal_revealer.set_reveal_child(True)
+            swgs.files_view_grid.set_position(0)
 
     def on_video():
         """___show or hide video player___"""
 
-        if terminal_revealer.get_reveal_child():
-            video_player.set_file(None)
-            scrolled_gvol.set_visible(False)
+        if swgs.terminal_revealer.get_reveal_child():
+            swgs.video_player.set_file(None)
+            swgs.scrolled_gvol.set_visible(False)
             swgs.terminal.set_visible(False)
-            video_player.set_visible(False)
-            terminal_revealer.set_reveal_child(False)
-            files_view_grid.set_position(-1)
+            swgs.video_player.set_visible(False)
+            swgs.terminal_revealer.set_reveal_child(False)
+            swgs.files_view_grid.set_position(-1)
         else:
-            video_player.set_visible(True)
-            terminal_stack.set_visible_child(video_player)
-            terminal_revealer.set_reveal_child(True)
-            files_view_grid.set_position(0)
+            swgs.video_player.set_visible(True)
+            swgs.terminal_stack.set_visible_child(swgs.video_player)
+            swgs.terminal_revealer.set_reveal_child(True)
+            swgs.files_view_grid.set_position(0)
 
-    def media_play(media_file, samples, media_controls, volume, show):
+    def media_play(samples, volume, show):
         """___playing system event sounds___"""
 
+        swgs.media_controls.clear()
         timeout_list_clear(None)
-        stream = media_controls.get_media_stream()
 
         if show is True:
-            stack_progress_main.set_visible_child(media_main_grid)
+            swgs.stack_progress_main.set_visible_child(swgs.media_controls)
 
         if isinstance(samples, str):
-            if stream.has_audio() or stream.has_video():
-                stream.stream_unprepared()
-                media_file.clear()
-
-            media_file.set_filename(f"{samples}")
-            media_file.set_volume(volume)
-            media_file.play()
+            swgs.media_controls.set_volume(volume)
+            swgs.media_controls.set_filename(f"{samples}")
+            swgs.media_controls.play()
 
         if isinstance(samples, itertools.cycle):
-            if stream.has_audio() or stream.has_video():
-                stream.stream_unprepared()
-                media_file.clear()
+            swgs.media_controls.set_volume(volume)
+            swgs.media_controls.set_playlist(samples)
+            swgs.media_controls.cycle_playback()
 
-            next_sample = next(samples)
-            media_file.set_filename(f"{next_sample}")
-            media_file.set_volume(volume)
-            media_file.play()
-
-            timeout = GLib.timeout_add(1000, cycle_playback, stream, samples, volume)
+            timeout = GLib.timeout_add(1000, update_playlist, True)
             timeout_list.append(timeout)
 
-        if scrolled_playlist.get_child() is None:
+        if swgs.scrolled_playlist.get_child() is None:
             add_playlist_menu()
 
         update_playlist()
@@ -3368,90 +2665,35 @@ def sw_activate(swgs):
         string_path = self.get_model().get_item(position).get_string()
         if Path(string_path).exists():
             p_list = get_format_playlist(string_path)
-            media_play(media_file, p_list, media_controls, 1.0, True)
+            volume = swgs.media_controls.get_volume()
+            media_play(p_list, volume, True)
         else:
             e = msg.msg_dict["does_not_exist"]
-            overlay_info(main_overlay, None, e, None, None, 3)
-
-    def get_format_playlist(current_media_file):
-        """___get reorder media playlist___"""
-
-        fmt_list = list()
-        p_list = None
-        playlist = get_playlist()
-        pos_p = [n for n, s in enumerate(playlist) if s == current_media_file]
-
-        if len(pos_p) > 0:
-            for e in range(pos_p[0], len(playlist)):
-                fmt_list.append(playlist[e])
-
-            for e in range(pos_p[0]):
-                fmt_list.append(playlist[e])
-
-            p_list = itertools.cycle(fmt_list)
-        return p_list
-
-    def cycle_playback(media_stream, samples, volume):
-        """___cycle playback media playlist___"""
-
-        if media_file.get_file() is not None:
-            current_file = media_file.get_file().get_path()
-            samples = get_format_playlist(current_file)
-
-            if samples is not None:
-                next_sample = next(samples)
-            else:
-                update_playlist()
-                return False
-
-        if media_stream.get_ended():
-            volume = media_file.get_volume()
-            media_stream.stream_unprepared()
-            media_file.clear()
-            next_sample = next(samples)
-            media_file.set_filename(f"{next_sample}")
-            media_file.set_volume(volume)
-            media_file.play()
-            update_playlist()
-
-        if not media_stream.get_playing():
-            print("stoped")
-            update_playlist()
-            return False
-        return True
-
-    def cb_media_info(_):
-        """___show or hide media playlist___"""
-
-        media_gfile = media_file.get_file()
-        media_info = get_media_info(media_gfile)
-        media_path = media_gfile.get_path()
-        media_title = Path(media_path).name if media_path is not None else None
-        return overlay_info(main_overlay, media_title, media_info, None, None, None)
+            overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
     def on_drive():
         """___show or hide mounted volumes___"""
 
-        if scrolled_gvol.get_child() is None:
+        if swgs.scrolled_gvol.get_child() is None:
             add_gvol_view()
 
-        gvolume_view = scrolled_gvol.get_child()
+        gvolume_view = swgs.scrolled_gvol.get_child()
         update_gvolume()
 
-        if terminal_revealer.get_reveal_child():
-            scrolled_gvol.set_visible(False)
+        if swgs.terminal_revealer.get_reveal_child():
+            swgs.scrolled_gvol.set_visible(False)
             swgs.terminal.set_visible(False)
-            video_player.set_visible(False)
-            terminal_revealer.set_reveal_child(False)
-            files_view_grid.set_position(-1)
+            swgs.video_player.set_visible(False)
+            swgs.terminal_revealer.set_reveal_child(False)
+            swgs.files_view_grid.set_position(-1)
             grid_view = get_list_view()
             grid_view.grab_focus()
         else:
-            scrolled_gvol.set_visible(True)
-            terminal_stack.set_visible_child(scrolled_gvol)
-            scrolled_gvol.set_min_content_width(swgs.width * 0.2)
-            scrolled_gvol.set_min_content_height(240)
-            terminal_revealer.set_reveal_child(True)
+            swgs.scrolled_gvol.set_visible(True)
+            swgs.terminal_stack.set_visible_child(swgs.scrolled_gvol)
+            swgs.scrolled_gvol.set_min_content_width(swgs.width * 0.2)
+            swgs.scrolled_gvol.set_min_content_height(240)
+            swgs.terminal_revealer.set_reveal_child(True)
             gvolume_view.grab_focus()
             update_color_scheme()
 
@@ -3488,14 +2730,14 @@ def sw_activate(swgs):
         handle_pos = getenv("TERMINAL_HANDLE_POSITION")
 
         if gvol_height != 0:
-            scrolled_gvol.set_size_request(-1, gvol_height)
+            swgs.scrolled_gvol.set_size_request(-1, gvol_height)
 
         if handle_pos and int(handle_pos) < view_height:
-            files_view_grid.set_position(int(handle_pos))
+            swgs.files_view_grid.set_position(int(handle_pos))
         elif handle_pos and int(handle_pos) >= view_height:
-            files_view_grid.set_position(view_height)
+            swgs.files_view_grid.set_position(view_height)
         else:
-            files_view_grid.set_position(swgs.height * 0.5)
+            swgs.files_view_grid.set_position(swgs.height * 0.5)
 
     def on_message_cs():
         """___run create shortcut function___"""
@@ -3503,7 +2745,7 @@ def sw_activate(swgs):
         def on_thread_wine():
             t = Thread(target=echo_wine, args=[func_wine, name_ver, wine_ver])
             t.start()
-            GLib.timeout_add(100, progress_on_thread, progress_main, t, None)
+            GLib.timeout_add(100, progress_on_thread, swgs.progress_main, t, None)
             q = (app_name, app_path, wine)
             GLib.timeout_add(100, check_alive, t, on_cs_wine, q, None)
 
@@ -3554,7 +2796,7 @@ def sw_activate(swgs):
                 try:
                     update_grid_view(symlink_target)
                 except PermissionError as e:
-                    return overlay_info(main_overlay, None, e, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, e, None, None, 3)
                 else:
                     swgs.terminal.feed_child(
                         f'cd "{symlink_target}" && clear\n'.encode("UTF-8")
@@ -3563,7 +2805,7 @@ def sw_activate(swgs):
                 try:
                     update_grid_view(item_path)
                 except PermissionError as e:
-                    return overlay_info(main_overlay, None, e, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, e, None, None, 3)
                 else:
                     swgs.terminal.feed_child(f'cd "{item_path}" && clear\n'.encode("UTF-8"))
 
@@ -3611,7 +2853,7 @@ def sw_activate(swgs):
                             )
                     else:
                         overlay_info(
-                            main_overlay,
+                            swgs.main_overlay,
                             None,
                             msg.msg_dict["same_name"],
                             None,
@@ -3647,7 +2889,7 @@ def sw_activate(swgs):
                         )
             else:
                 overlay_info(
-                    main_overlay, None, msg.msg_dict["lnk_error"], None, None, None
+                    swgs.main_overlay, None, msg.msg_dict["lnk_error"], None, None, None
                 )
 
         elif f_type in app_mime_types:
@@ -3682,7 +2924,7 @@ def sw_activate(swgs):
                     except Exception as e:
                         print(tc.RED, e, tc.END)
                         message = msg.msg_dict["launch_error"] + f": {e}"
-                        return overlay_info(main_overlay, None, message, None, None, 3)
+                        return overlay_info(swgs.main_overlay, None, message, None, None, 3)
             else:
                 fl = Gtk.FileLauncher()
                 fl.set_file(item)
@@ -3691,7 +2933,7 @@ def sw_activate(swgs):
                 except Exception as e:
                     print(tc.RED, e, tc.END)
                     message = msg.msg_dict["launch_error"] + f": {e}"
-                    return overlay_info(main_overlay, None, message, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, message, None, None, 3)
 
         elif Path(item_path).suffix in swd_mime_types:
             check_arg(str(item_path))
@@ -3709,11 +2951,11 @@ def sw_activate(swgs):
                     run(cmd, shell=True)
                 else:
                     return overlay_info(
-                        main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
+                        swgs.main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
                     )
             else:
                 return overlay_info(
-                    main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
+                    swgs.main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
                 )
 
         elif f_type in bin_mime_types:
@@ -3728,14 +2970,15 @@ def sw_activate(swgs):
                 print(tc.RED, e.message, tc.END)
                 return SwCrier(text_message=[e.message], message_type="ERROR").run()
 
-        elif f_type in video_mime_types and getenv("GSK_RENDERER") == "vulkan":
-            video_player.set_file(item)
-            video_player.set_autoplay(True)
+        elif f_type in video_mime_types:
+            # and getenv("GSK_RENDERER") == "vulkan":
+            swgs.video_player.set_file(item)
+            swgs.video_player.set_autoplay(True)
             on_video()
 
         elif f_type in audio_mime_types:
-            media_play(media_file, f"{item.get_path()}", media_controls, 1.0, True)
-
+            volume = swgs.media_controls.get_volume()
+            media_play(f"{item.get_path()}", volume, True)
         else:
             fl = Gtk.FileLauncher()
             fl.set_file(item)
@@ -3747,37 +2990,37 @@ def sw_activate(swgs):
 
     def get_list_store():
         view = getenv("SW_FILES_VIEW_NAME")
-        store = list_store
+        store = swgs.list_store
 
         if view == "left_grid_view":
-            store = list_store
+            store = swgs.list_store
         elif view == "right_grid_view":
-            store = right_list_store
+            store = swgs.right_list_store
 
         return store
 
     def get_list_view():
         view_name = getenv("SW_FILES_VIEW_NAME")
-        view = paned_grid_view.get_start_child().get_child()
+        view = swgs.paned_grid_view.get_start_child().get_child()
 
         if view_name == "left_grid_view":
-            view = paned_grid_view.get_start_child().get_child()
+            view = swgs.paned_grid_view.get_start_child().get_child()
         elif view_name == "right_grid_view":
-            if paned_grid_view.get_end_child() is not None:
-                view = paned_grid_view.get_end_child().get_child()
+            if swgs.paned_grid_view.get_end_child() is not None:
+                view = swgs.paned_grid_view.get_end_child().get_child()
             else:
-                view = paned_grid_view.get_start_child().get_child()
+                view = swgs.paned_grid_view.get_start_child().get_child()
 
         return view
 
     def get_dir_list():
         view = getenv("SW_FILES_VIEW_NAME")
-        dir_list = left_dir_list
+        dir_list = swgs.left_dir_list
 
         if view == "left_grid_view":
-            dir_list = left_dir_list
+            dir_list = swgs.left_dir_list
         elif view == "right_grid_view":
-            dir_list = right_dir_list
+            dir_list = swgs.right_dir_list
 
         return dir_list
 
@@ -3835,7 +3078,7 @@ def sw_activate(swgs):
         """___try get icon paintable from system icon theme by name___"""
 
         try:
-            icon = icon_theme.lookup_icon(
+            icon = swgs.icon_theme.lookup_icon(
                 icon_name=icon_name,
                 fallbacks=None,
                 size=256,
@@ -3941,8 +3184,8 @@ def sw_activate(swgs):
 
         if Path(new_path).is_dir():
             update_path(new_path)
-            entry_path.set_text(str(new_path))
-            entry_path.set_name(str(new_path))
+            swgs.entry_path.set_text(str(new_path))
+            swgs.entry_path.set_name(str(new_path))
 
             swgs.cur_dir = Gio.File.new_for_path(str(new_path))
             swgs.f_mon = swgs.cur_dir.monitor(Gio.FileMonitorFlags.WATCH_MOVES, None)
@@ -3965,7 +3208,6 @@ def sw_activate(swgs):
 
     async def exe_thumbnail():
         async def run_thumbnail(in_file, out_file, width, height):
-            start = perf_counter()
             in_type = "image"
             file = Gio.File.new_for_commandline_arg(in_file)
             try:
@@ -4004,12 +3246,6 @@ def sw_activate(swgs):
                                     f"{tc.RED}save_image_thumbnail"
                                     + f"{tc.GREEN}{in_file}{tc.RED}failed{tc.END}"
                                 )
-                            else:
-                                end = perf_counter() - start
-                                print(
-                                    f"-->Thumbnail {in_file} => {out_file}"
-                                    + f" (took {end:0.2f} seconds)"
-                                )
 
         start = perf_counter()
         items = thumbnail_exe_dict.items()
@@ -4030,7 +3266,6 @@ def sw_activate(swgs):
 
     async def image_thumbnail():
         async def run_thumbnail(in_file, out_file, width, height):
-            start = perf_counter()
             in_type = "image"
             file = Gio.File.new_for_commandline_arg(in_file)
             file_info = file.query_info("*", Gio.FileQueryInfoFlags.NONE, None)
@@ -4065,12 +3300,6 @@ def sw_activate(swgs):
                                 f"{tc.RED}save_image_thumbnail"
                                 + f"{tc.GREEN}{in_file}{tc.RED}failed{tc.END}"
                             )
-                        else:
-                            end = perf_counter() - start
-                            print(
-                                f"-->Thumbnail {in_file} => {out_file} "
-                                + f"(took {end:0.2f} seconds)"
-                            )
 
         start = perf_counter()
         items = thumbnail_image_dict.items()
@@ -4094,7 +3323,6 @@ def sw_activate(swgs):
 
     async def video_thumbnail():
         async def run_thumbnail(in_file, out_file, width):
-            start = perf_counter()
             cmd = (
                 f'ffmpeg -loglevel quiet -ss 00:00:01.00 -i "{in_file}" -vf '
                 + f'"scale={width}:{width}:force_original_aspect_ratio=decrease "'
@@ -4104,13 +3332,6 @@ def sw_activate(swgs):
                 run(cmd, shell=True)
             except (Exception,):
                 print(f"{tc.RED}Thumbnail {tc.GREEN}{in_file}{tc.RED}failed{tc.END}")
-            else:
-                end = perf_counter() - start
-                print(
-                    f"-->Thumbnail {in_file} => {out_file} "
-                    + f"(took {end: 0.2f} seconds)"
-                )
-                print(f"{tc.GREEN}done{tc.END}")
 
         start = perf_counter()
         items = thumbnail_video_dict.items()
@@ -4122,10 +3343,10 @@ def sw_activate(swgs):
         await asyncio.gather(*args)
 
         end = perf_counter() - start
-        print(f"Thumbnailer finished in {end: 0.2f} seconds.")
+        print(f"--> Thumbnailer finished in {end: 0.2f} seconds.")
 
         thumbnail_video_dict.clear()
-        print(f"Thumbnail list clear...")
+        print(f"--> Thumbnail list clear...")
 
     def update_selection(grid_view):
         """___update list model item selection when list view is updated___"""
@@ -4142,9 +3363,9 @@ def sw_activate(swgs):
         grid_view.grab_focus()
         set_view_parent_path(grid_view)
 
-        if stack_search_path.get_visible_child() == box_search:
-            entry_search.delete_text(0, -1)
-            stack_search_path.set_visible_child(box_path)
+        if swgs.stack_search_path.get_visible_child() == swgs.box_search:
+            swgs.entry_search.delete_text(0, -1)
+            swgs.stack_search_path.set_visible_child(swgs.box_path)
 
     def update_view(paned_store, g_file):
         """___update list view when path is changed___"""
@@ -4223,7 +3444,7 @@ def sw_activate(swgs):
         g_file = Gio.File.new_for_commandline_arg(x_path)
         timeout_list_clear(None)
 
-        if not main_stack.get_visible_child() == files_view_grid:
+        if not swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             on_files(x_path)
 
         elif x_type == "uri":
@@ -4234,11 +3455,11 @@ def sw_activate(swgs):
     def update_path(x_path):
         """___update entry path button when path is chaged___"""
 
-        len_cur_path = len(Path(entry_path.get_name()).parts)
+        len_cur_path = len(Path(swgs.entry_path.get_name()).parts)
         for _ in range(len_cur_path * 2):
-            child = box_scrolled.get_last_child()
+            child = swgs.box_scrolled.get_last_child()
             try:
-                box_scrolled.remove(child)
+                swgs.box_scrolled.remove(child)
             except (Exception,):
                 pass
 
@@ -4283,7 +3504,7 @@ def sw_activate(swgs):
             btn.set_size_request(80, -1)
             btn.set_child(child)
             btn.connect("clicked", on_walk_path, path, path_type)
-            box_scrolled.append(btn)
+            swgs.box_scrolled.append(btn)
 
     def cb_btn_home(_):
         """___return to the home directory when user activated___"""
@@ -4350,12 +3571,12 @@ def sw_activate(swgs):
             try:
                 update_grid_view(parent_file.get_path())
             except PermissionError as e:
-                overlay_info(main_overlay, None, e, None, None, 3)
+                overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             try:
                 update_grid_view_uri(parent_file.get_uri())
             except PermissionError as e:
-                overlay_info(main_overlay, None, e, None, None, 3)
+                overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
     def back_up():
         """___return to the parent directory when user activated___"""
@@ -4366,11 +3587,7 @@ def sw_activate(swgs):
                 uri = parent_file.get_parent().get_uri()
                 update_grid_view_uri(uri)
             else:
-                swgs.default_dir = (
-                    swgs.cfg.get("default_dir")
-                    if swgs.cfg.get("default_dir")
-                    else Path.home()
-                )
+                swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
                 on_files(swgs.default_dir)
         else:
             if parent_file.get_parent() is not None:
@@ -4383,25 +3600,25 @@ def sw_activate(swgs):
     def on_back_main():
         """___sidebar back to main menu___"""
 
-        if stack_search_path.get_visible_child() != box_path:
-            stack_search_path.set_visible_child(box_path)
+        if swgs.stack_search_path.get_visible_child() != swgs.box_path:
+            swgs.stack_search_path.set_visible_child(swgs.box_path)
 
-        btn_back_main.set_visible(False)
-        stack_sidebar.set_visible_child(frame_main)
+        swgs.btn_back_main.set_visible(False)
+        swgs.stack_sidebar.set_visible_child(swgs.frame_main)
 
-        if main_stack.get_visible_child_name() == "winetricks":
+        if swgs.main_stack.get_visible_child_name() == "winetricks":
             return on_startapp_page()
 
         elif (
-            main_stack.get_visible_child_name() == "web_view"
-            or main_stack.get_visible_child_name() == "startapp_page"
+            swgs.main_stack.get_visible_child_name() == "web_view"
+            or swgs.main_stack.get_visible_child_name() == "startapp_page"
         ):
-            if stack_web.get_visible_child() == overlay_web:
-                btn_back_main.set_visible(True)
-                entry_web.delete_text(0, -1)
-                page_num = notebook_web.get_current_page()
-                notebook_web.remove_page(page_num)
-                stack_web.set_visible_child(scrolled_login_page)
+            if swgs.stack_web.get_visible_child() == swgs.overlay_web:
+                swgs.btn_back_main.set_visible(True)
+                swgs.entry_web.delete_text(0, -1)
+                page_num = swgs.notebook_web.get_current_page()
+                swgs.notebook_web.remove_page(page_num)
+                swgs.stack_web.set_visible_child(swgs.scrolled_login_page)
 
             elif str(getenv("LAST_VIEW_PAGE")) == "gog_data":
                 return on_gog_data()
@@ -4414,7 +3631,7 @@ def sw_activate(swgs):
             else:
                 return on_shortcuts()
 
-        elif main_stack.get_visible_child_name() != "files":
+        elif swgs.main_stack.get_visible_child_name() != "files":
             return on_files(get_parent_file().get_path())
 
     def cb_btn_main(self):
@@ -4427,11 +3644,7 @@ def sw_activate(swgs):
             return on_shortcuts()
 
         if self.get_name() == vw_dict["files"]:
-            swgs.default_dir = (
-                swgs.cfg.get("default_dir")
-                if swgs.cfg.get("default_dir")
-                else Path.home()
-            )
+            swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
             return on_files(swgs.default_dir)
 
         if self.get_name() == btn_widget_dict["gog_data"]:
@@ -4468,8 +3681,8 @@ def sw_activate(swgs):
             except (Exception,):
                 prev_name = "install_launchers"
 
-            stack_panel.set_visible_child_name(vw_dict[widget_name])
-            child = stack_panel.get_child_by_name(vw_dict[widget_name])
+            swgs.stack_panel.set_visible_child_name(vw_dict[widget_name])
+            child = swgs.stack_panel.get_child_by_name(vw_dict[widget_name])
 
             one = child.get_first_child()
             one.get_first_child().get_first_child().set_label(vl_dict[prev_name])
@@ -4481,20 +3694,20 @@ def sw_activate(swgs):
             three.get_first_child().get_last_child().set_label(vl_dict[next_name])
 
         if widget_name == vw_dict["shortcuts"] or widget_name == vw_dict["files"]:
-            btn_gmount.set_visible(True)
-            btn_bookmarks.set_visible(True)
-            btn_playlist.set_visible(True)
-            btn_popover_scale.set_visible(True)
-            btn_icon_position.set_visible(True)
+            swgs.btn_gmount.set_visible(True)
+            swgs.btn_bookmarks.set_visible(True)
+            swgs.btn_playlist.set_visible(True)
+            swgs.btn_popover_scale.set_visible(True)
+            swgs.btn_icon_position.set_visible(True)
 
-        stack_search_path.set_visible(True)
-        btn_sidebar.set_visible(True)
-        btn_back_up.set_visible(True)
-        btn_home.set_visible(True)
-        btn_more.set_visible(True)
-        stack_progress_main.set_visible_child(stack_panel)
-        stack_panel.set_visible(True)
-        scrolled_winetricks.set_visible(True)
+        swgs.stack_search_path.set_visible(True)
+        swgs.btn_sidebar.set_visible(True)
+        swgs.btn_back_up.set_visible(True)
+        swgs.btn_home.set_visible(True)
+        swgs.btn_more.set_visible(True)
+        swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
+        swgs.stack_panel.set_visible(True)
+        swgs.scrolled_winetricks.set_visible(True)
 
     def on_set_px_size(self):
         """___updating list when user resize icons___"""
@@ -4517,8 +3730,13 @@ def sw_activate(swgs):
 
         if swgs.colorscheme == "dark":
             css_path = sw_css_dark
+            swgs.files_view_grid.add_css_class("shadow")
+            swgs.stack_web.add_css_class("shadow")
+
         elif swgs.colorscheme == "light":
             css_path = sw_css_light
+            swgs.files_view_grid.remove_css_class("shadow")
+            swgs.stack_web.remove_css_class("shadow")
         else:
             css_path = sw_css_custom
 
@@ -4529,7 +3747,7 @@ def sw_activate(swgs):
                 swgs.css_provider,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
             )
-        set_define_colors(progress_main)
+        set_define_colors(swgs.progress_main)
 
     def update_bookmarks():
         """___update bookmarks list view___"""
@@ -4541,38 +3759,57 @@ def sw_activate(swgs):
             gtk_str = Gtk.StringObject.new(b)
             swgs.bookmarks_store.append(gtk_str)
 
-    def update_playlist():
+    def update_playlist(check_current: bool = False):
         """___update playlist view___"""
 
-        swgs.playlist_store.remove_all()
-        playlist = get_playlist()
+        if check_current:
+            file = swgs.media_controls.get_file()
+            current = swgs.current_playlist_item
 
-        for m in playlist:
-            gtk_str = Gtk.StringObject.new(m)
-            swgs.playlist_store.append(gtk_str)
+            if file is None:
+                return False
+            else:
+                path = file.get_path()
+                item = current if current else path
+
+                if str(path) != str(item):
+                    print(f"Update playlist: {path}")
+                    swgs.playlist_store.remove_all()
+                    playlist = get_playlist()
+                    for m in playlist:
+                        gtk_str = Gtk.StringObject.new(m)
+                        swgs.playlist_store.append(gtk_str)
+        else:
+            swgs.playlist_store.remove_all()
+            playlist = get_playlist()
+            for m in playlist:
+                gtk_str = Gtk.StringObject.new(m)
+                swgs.playlist_store.append(gtk_str)
+
+        return True
 
     def on_shortcuts():
         """___show shortcuts list view___"""
 
         timeout_list_clear(None)
         on_show_hidden_widgets(vw_dict["shortcuts"])
-        if stack_sidebar.get_visible_child() == frame_main:
-            btn_back_main.set_visible(False)
+        if swgs.stack_sidebar.get_visible_child() == swgs.frame_main:
+            swgs.btn_back_main.set_visible(False)
 
         try:
             update_grid_view(sw_shortcuts)
         except PermissionError as e:
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             swgs.terminal.feed_child(f'cd "{str(sw_shortcuts)}" && clear\n'.encode("UTF-8"))
 
-        main_stack.set_visible_child(files_view_grid)
-        scrolled_left_files.set_min_content_width(mon_width * 0.2)
-        scrolled_left_files.set_min_content_height(240)
-        scrolled_right_files = paned_grid_view.get_end_child()
+        swgs.main_stack.set_visible_child(swgs.files_view_grid)
+        swgs.scrolled_left_files.set_min_content_width(swgs.mon_width * 0.2)
+        swgs.scrolled_left_files.set_min_content_height(240)
+        scrolled_right_files = swgs.paned_grid_view.get_end_child()
 
         if scrolled_right_files is not None:
-            scrolled_right_files.set_min_content_width(mon_width * 0.2)
+            scrolled_right_files.set_min_content_width(swgs.mon_width * 0.2)
             scrolled_right_files.set_min_content_height(240)
 
         update_color_scheme()
@@ -4616,18 +3853,18 @@ def sw_activate(swgs):
     def on_startapp_page():
         """___show start app page___"""
 
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
 
-        vscroll = scrolled_startapp_page.get_vadjustment()
+        vscroll = swgs.scrolled_startapp_page.get_vadjustment()
         vscroll.set_value(0.0)
 
-        if scrolled_startapp_page.get_child() is None:
+        if swgs.scrolled_startapp_page.get_child() is None:
             add_startapp_page()
 
         swgs.btn_start.grab_focus()
-        btn_back_main.set_visible(True)
-        main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        main_stack.set_visible_child_name("startapp_page")
+        swgs.btn_back_main.set_visible(True)
+        swgs.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        swgs.main_stack.set_visible_child_name("startapp_page")
 
         app_path = get_app_path().strip('"')
         stat_name = app_path.replace(" ", "_").replace("/", "_").replace(".", "_")
@@ -5072,7 +4309,8 @@ def sw_activate(swgs):
         swgs.grid_title.set_row_spacing(4)
         swgs.grid_title.set_column_spacing(4)
 
-        swgs.grid_title.add_css_class("shadow")
+        if swgs.colorscheme != "light":
+            swgs.grid_title.add_css_class("shadow")
 
         swgs.grid_title.attach(swgs.box_title, 0, 0, 1, 1)
         swgs.grid_title.attach(swgs.reveal_stats, 0, 1, 1, 1)
@@ -5182,7 +4420,7 @@ def sw_activate(swgs):
         swgs.grid_settings_stack = Gtk.Grid(css_name="sw_pref_box")
         swgs.grid_settings_stack.attach(box_title_stack_switcher, 0, 0, 1, 1)
         swgs.grid_settings_stack.attach(swgs.box_stack_switcher, 0, 1, 1, 1)
-        swgs.grid_settings_stack.attach(stack_settings, 0, 2, 1, 1)
+        swgs.grid_settings_stack.attach(swgs.stack_settings, 0, 2, 1, 1)
         # swgs.grid_settings_stack.set_margin_top(32)
 
         swgs.reveal_top_panel = Gtk.Revealer(hexpand=True, valign=Gtk.Align.START)
@@ -5195,18 +4433,18 @@ def sw_activate(swgs):
         swgs.grid_content.attach(swgs.overlay_title, 0, 0, 1, 1)
         swgs.grid_content.attach(swgs.grid_settings_stack, 0, 1, 1, 1)
 
-        scrolled_startapp_page.set_child(swgs.grid_content)
-        vadjustment = scrolled_startapp_page.get_vadjustment()
+        swgs.scrolled_startapp_page.set_child(swgs.grid_content)
+        vadjustment = swgs.scrolled_startapp_page.get_vadjustment()
         vadjustment.connect("value-changed", on_scroll_startapp_page)
 
-        overlay_startapp_page.set_child(scrolled_startapp_page)
-        overlay_startapp_page.add_overlay(swgs.reveal_top_panel)
+        swgs.overlay_startapp_page.set_child(swgs.scrolled_startapp_page)
+        swgs.overlay_startapp_page.add_overlay(swgs.reveal_top_panel)
 
         swgs.overlay_title.add_tick_callback(on_overlay_title_resize)
 
     def cb_btn_scroll_up(_):
         """___scrolling the startapp page up___"""
-        scrolled_startapp_page.get_child().scroll_to(swgs.box_title)
+        swgs.scrolled_startapp_page.get_child().scroll_to(swgs.box_title)
 
     def cb_btn_next_shortcut(_):
         """___cycling through the next startapp page___"""
@@ -5589,7 +4827,7 @@ def sw_activate(swgs):
             f_info = data[0].query_info("*", Gio.FileQueryInfoFlags.NONE, None)
             f_type = f_info.get_content_type()
 
-            if len(entry_search.get_text()) > 1:
+            if len(swgs.entry_search.get_text()) > 1:
                 context_data["open_location_section"] = f_data["open_location_section"]
 
             if f_type == dir_mime_types[0]:
@@ -5709,7 +4947,7 @@ def sw_activate(swgs):
     def on_header_context():
         """___right click on empty place in view___"""
 
-        if stack_sidebar.get_visible_child() == frame_files_info:
+        if swgs.stack_sidebar.get_visible_child() == swgs.frame_files_info:
             on_back_main()
 
         swgs.context_menu.popup()
@@ -5803,7 +5041,7 @@ def sw_activate(swgs):
         try:
             r = sw_bookmarks.read_text()
         except IOError as e:
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             s = r.splitlines()
             for x in s:
@@ -5815,9 +5053,9 @@ def sw_activate(swgs):
                         s.append(d)
                         sw_bookmarks.write_text("\n".join(s))
                     except IOError as e:
-                        return overlay_info(main_overlay, None, e, None, None, 3)
+                        return overlay_info(swgs.main_overlay, None, e, None, None, 3)
                     else:
-                        if scrolled_bookmarks.get_child() is None:
+                        if swgs.scrolled_bookmarks.get_child() is None:
                             add_bookmarks_menu()
                         update_bookmarks()
                         text_message = str_create_new_bookmark
@@ -5826,11 +5064,11 @@ def sw_activate(swgs):
                             + tc.END
                         )
                         return overlay_info(
-                            main_overlay, None, text_message, None, None, 3
+                            swgs.main_overlay, None, text_message, None, None, 3
                         )
                 else:
                     text_message = str_bookmark_exists
-                    return overlay_info(main_overlay, None, text_message, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def cb_btn_remove_bookmark(self):
         """___remove bookmark button from bookmarks menu___"""
@@ -5838,16 +5076,16 @@ def sw_activate(swgs):
         try:
             r = sw_bookmarks.read_text()
         except IOError as e:
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             s = r.splitlines()
             s.remove(self.get_name())
             try:
                 sw_bookmarks.write_text("\n".join(s))
             except IOError as e:
-                return overlay_info(main_overlay, None, e, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, e, None, None, 3)
             else:
-                if scrolled_bookmarks.get_child() is None:
+                if swgs.scrolled_bookmarks.get_child() is None:
                     add_bookmarks_menu()
                 update_bookmarks()
                 text_message = str_remove_bookmark
@@ -5855,7 +5093,7 @@ def sw_activate(swgs):
                     f"{tc.VIOLET2}SW_BOOKMARKS: {tc.GREEN}remove bookmark: done"
                     + tc.END
                 )
-                return overlay_info(main_overlay, None, text_message, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def on_cb_add_media(action_name, data):
         """___callback context button add current file path to playlist___"""
@@ -5872,7 +5110,7 @@ def sw_activate(swgs):
             return on_add_media(format_data)
         else:
             e = msg.msg_dict["does_not_exist"]
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
     def on_add_media(data):
         """___add new media source button in playlist___"""
@@ -5880,7 +5118,7 @@ def sw_activate(swgs):
         try:
             r = sw_playlist.read_text()
         except IOError as e:
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             s = r.splitlines()
             d = [p.get_path() for p in data if p.get_path() is not None]
@@ -5889,24 +5127,13 @@ def sw_activate(swgs):
             try:
                 sw_playlist.write_text("\n".join(set_))
             except IOError as e:
-                return overlay_info(main_overlay, None, e, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, e, None, None, 3)
             else:
-                if scrolled_playlist.get_child() is None:
+                if swgs.scrolled_playlist.get_child() is None:
                     add_playlist_menu()
                 update_playlist()
                 text_message = str_create_new_media
-                return overlay_info(main_overlay, None, text_message, None, None, 3)
-
-    # def cb_btn_clear_media_playlist():
-    #     """___clear media playlist and remove buttons___"""
-    #     try:
-    #         sw_playlist.write_text('')
-    #     except IOError as e:
-    #         return overlay_info(main_overlay, None, e, None, None, 3)
-    #     else:
-    #         if scrolled_playlist.get_child() is None:
-    #             add_playlist_menu()
-    #         update_playlist()
+                return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def cb_btn_remove_media(self):
         """___remove media and button from playlist___"""
@@ -5914,31 +5141,32 @@ def sw_activate(swgs):
         try:
             r = sw_playlist.read_text()
         except IOError as e:
-            return overlay_info(main_overlay, None, e, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             s = r.splitlines()
             s.remove(self.get_name())
             try:
                 sw_playlist.write_text("\n".join(s))
             except IOError as e:
-                return overlay_info(main_overlay, None, e, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, e, None, None, 3)
             else:
-                if scrolled_playlist.get_child() is None:
+                if swgs.scrolled_playlist.get_child() is None:
                     add_playlist_menu()
+
                 update_playlist()
                 text_message = str_remove_media
-                return overlay_info(main_overlay, None, text_message, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def on_cb_empty_create_file(action_name, data):
         """___callback context button create file___"""
 
         if Path(data) == sw_shortcuts:
             text_message = msg.msg_dict["impossible_create"]
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
         elif Path(data) == sw_launchers:
             text_message = msg.msg_dict["impossible_create"]
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
         else:
             if action_name == str(msg.ctx_dict["txt"]):
@@ -5994,11 +5222,11 @@ def sw_activate(swgs):
         print("Action:", action_name)
         if Path(parent_path) == sw_shortcuts:
             text_message = msg.msg_dict["impossible_create"]
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
         elif Path(parent_path) == sw_launchers:
             text_message = msg.msg_dict["impossible_create"]
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
         else:
             return on_create_dir()
@@ -6233,9 +5461,8 @@ def sw_activate(swgs):
         fraction = 0.0
         s_size = 0
         t_size = 0
-        stack_progress_main.set_visible_child(progress_main_grid)
-        progress_main.set_visible(True)
-        # progress_main.set_show_text(True)
+        swgs.stack_progress_main.set_visible_child(swgs.progress_main_grid)
+        swgs.progress_main.set_visible(True)
 
         while working_thread.is_alive():
             if Path(source).is_symlink():
@@ -6268,14 +5495,14 @@ def sw_activate(swgs):
                 fraction = round(t_size / s_size, 2)
 
             sleep(0.1)
-            progress_main.set_fraction(int(fraction))
+            swgs.progress_main.set_fraction(int(fraction))
 
-        progress_main.set_fraction(0)
-        progress_main.set_show_text(False)
-        progress_main.set_visible(False)
-        stack_progress_main.set_visible_child(stack_panel)
+        swgs.progress_main.set_fraction(0)
+        swgs.progress_main.set_show_text(False)
+        swgs.progress_main.set_visible(False)
+        swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
         overlay_info(
-            main_overlay, str_copying, msg.msg_dict["copy_completed"], None, None, 3
+            swgs.main_overlay, str_copying, msg.msg_dict["copy_completed"], None, None, 3
         )
 
     def on_delete_progress(start_size, source, working_thread):
@@ -6283,8 +5510,8 @@ def sw_activate(swgs):
 
         fraction = 0
         current_size = 0
-        stack_progress_main.set_visible_child(progress_main_grid)
-        progress_main.set_visible(True)
+        swgs.stack_progress_main.set_visible_child(swgs.progress_main_grid)
+        swgs.progress_main.set_visible(True)
 
         while working_thread.is_alive():
             if Path(source).exists():
@@ -6309,16 +5536,16 @@ def sw_activate(swgs):
                 if start_size > 0:
                     fraction = round(1 - (current_size / start_size), 2)
 
-                progress_main.set_fraction(fraction)
+                swgs.progress_main.set_fraction(fraction)
 
             sleep(0.1)
 
-        progress_main.set_fraction(0)
-        progress_main.set_show_text(False)
-        progress_main.set_visible(False)
-        stack_progress_main.set_visible_child(stack_panel)
+        swgs.progress_main.set_fraction(0)
+        swgs.progress_main.set_show_text(False)
+        swgs.progress_main.set_visible(False)
+        swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
         overlay_info(
-            main_overlay, str_deletion, msg.msg_dict["delete_completed"], None, None, 3
+            swgs.main_overlay, str_deletion, msg.msg_dict["delete_completed"], None, None, 3
         )
         return True
 
@@ -6351,8 +5578,8 @@ def sw_activate(swgs):
 
         path = g_file.get_path()
         if path is not None:
-            entry_search.delete_text(0, -1)
-            stack_search_path.set_visible_child(box_path)
+            swgs.entry_search.delete_text(0, -1)
+            swgs.stack_search_path.set_visible_child(swgs.box_path)
 
             if Path(path).is_file() or Path(path).is_symlink():
                 on_files(Path(path).parent)
@@ -6369,7 +5596,7 @@ def sw_activate(swgs):
             return on_start()
         else:
             return overlay_info(
-                main_overlay, None, msg.msg_dict["action_not_supported"], None, None, 3
+                swgs.main_overlay, None, msg.msg_dict["action_not_supported"], None, None, 3
             )
 
     def on_cb_file_run(action_name, data):
@@ -6447,7 +5674,7 @@ def sw_activate(swgs):
         """___cut the selected file from the curent directory___"""
 
         print("Action:", action_name)
-        if main_stack.get_visible_child() == files_view_grid:
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             return on_file_cut(data)
 
     def on_file_cut(data):
@@ -6471,15 +5698,15 @@ def sw_activate(swgs):
                 c.set_opacity(0.5)
 
         f_list = Gdk.FileList.new_from_list(data)
-        clipboard.set(f_list)
-        content = clipboard.get_content()
+        swgs.clipboard.set(f_list)
+        content = swgs.clipboard.get_content()
         content.connect("content-changed", on_content_changed, ["is_cut", f_list])
 
     def on_cb_file_copy(action_name, data):
         """___copy the selected file to the clipboard___"""
 
         print("Action:", action_name)
-        if main_stack.get_visible_child() == files_view_grid:
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             return on_file_copy(data)
 
     def on_file_copy(data):
@@ -6487,8 +5714,8 @@ def sw_activate(swgs):
 
         if len(data) > 0:
             f_list = Gdk.FileList.new_from_list(data)
-            clipboard.set(f_list)
-            content = clipboard.get_content()
+            swgs.clipboard.set(f_list)
+            content = swgs.clipboard.get_content()
             content.connect("content-changed", on_content_changed, ["is_copy", f_list])
 
     def on_uri_changed(data):
@@ -6605,20 +5832,20 @@ def sw_activate(swgs):
                 print(f"{tc.RED}paste result is {result}{tc.END}")
 
         print(
-            f"{tc.VIOLET2}CLIPBOARD: {tc.GREEN}is local {clipboard.is_local()}{tc.END}"
+            f"{tc.VIOLET2}CLIPBOARD: {tc.GREEN}is local {swgs.clipboard.is_local()}{tc.END}"
         )
 
-        if not clipboard.is_local():
-            clipboard.read_text_async(None, read_text)
+        if not swgs.clipboard.is_local():
+            swgs.clipboard.read_text_async(None, read_text)
         else:
-            content = clipboard.get_content()
+            content = swgs.clipboard.get_content()
             content.content_changed()
 
     def on_cb_file_rename(action_name, data):
         """___activate file rename button___"""
 
         print("Action:", action_name)
-        if main_stack.get_visible_child() == files_view_grid:
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             if len(data) > 1:
                 return on_files_rename(data)
             elif len(data) == 1:
@@ -6702,7 +5929,7 @@ def sw_activate(swgs):
         """___activate create link button___"""
 
         print("Action:", action_name)
-        if main_stack.get_visible_child() == files_view_grid:
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             return on_file_link(data)
 
     def on_file_link(x_path):
@@ -6720,7 +5947,7 @@ def sw_activate(swgs):
         """___create a compressed archive from file or files___"""
 
         print("Action:", action_name)
-        if main_stack.get_visible_child() == files_view_grid:
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
             return on_file_compress(data)
 
     def on_file_compress(data):
@@ -6746,12 +5973,11 @@ def sw_activate(swgs):
                     x_path = Path(f"{parent_path}").joinpath(f"{archive_name}{count}")
 
                 info = msg.msg_dict["compression_completed"]
-                # progress_main.set_show_text(True)
-                # progress_main.set_text(msg.msg_dict["compression"] + f"{archive_name}")
+
                 zip_thread = Thread(target=zip_compress, args=[x_path, data])
                 zip_thread.start()
                 GLib.timeout_add(
-                    100, progress_on_thread, progress_main, zip_thread, info
+                    100, progress_on_thread, swgs.progress_main, zip_thread, info
                 )
 
             elif archive_type == "zst" or archive_type == "zst ultra":
@@ -6764,10 +5990,8 @@ def sw_activate(swgs):
                 )
                 tar_thread.start()
                 info = msg.msg_dict["compression_completed"]
-                # progress_main.set_show_text(True)
-                # progress_main.set_text(msg.msg_dict["compression"] + f"{archive_name}")
                 GLib.timeout_add(
-                    100, progress_on_thread, progress_main, tar_thread, info
+                    100, progress_on_thread, swgs.progress_main, tar_thread, info
                 )
             else:
                 while Path(f"{x_path}.tar.{archive_type}").exists():
@@ -6779,10 +6003,8 @@ def sw_activate(swgs):
                 )
                 tar_thread.start()
                 info = msg.msg_dict["compression_completed"]
-                # progress_main.set_show_text(True)
-                # progress_main.set_text(msg.msg_dict["compression"] + f"{archive_name}")
                 GLib.timeout_add(
-                    100, progress_on_thread, progress_main, tar_thread, info
+                    100, progress_on_thread, swgs.progress_main, tar_thread, info
                 )
 
         if len(data) > 1:
@@ -6847,11 +6069,11 @@ def sw_activate(swgs):
         """___activate context button and remove changed file___"""
 
         if action_name == msg.ctx_dict["trash"][0]:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 on_file_to_trash(x_path)
 
         elif action_name == msg.ctx_dict["delete"][0]:
-            if main_stack.get_visible_child() == files_view_grid:
+            if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
                 if x_path[0].get_path() is None:
                     on_uri_remove(x_path)
                 else:
@@ -6869,7 +6091,7 @@ def sw_activate(swgs):
                 break
         else:
             return overlay_info(
-                main_overlay,
+                swgs.main_overlay,
                 str_removal,
                 msg.msg_dict["trash_completed"],
                 None,
@@ -6932,7 +6154,7 @@ def sw_activate(swgs):
                         ).start()
 
             overlay_info(
-                main_overlay,
+                swgs.main_overlay,
                 str_removal,
                 msg.msg_dict["trash_completed"],
                 None,
@@ -7237,14 +6459,14 @@ def sw_activate(swgs):
     def on_file_properties():
         """___set visible file properties page___"""
 
-        if scrolled_files_info.get_child() is None:
+        if swgs.scrolled_files_info.get_child() is None:
             add_files_info()
 
-        if not sidebar_revealer.get_reveal_child():
+        if not swgs.sidebar_revealer.get_reveal_child():
             on_sidebar()
 
-        btn_back_main.set_visible(True)
-        stack_sidebar.set_visible_child(frame_files_info)
+        swgs.btn_back_main.set_visible(True)
+        swgs.stack_sidebar.set_visible_child(swgs.frame_files_info)
         update_color_scheme()
 
     def show_shortcut_context(x, y, widget, data):
@@ -7486,7 +6708,7 @@ def sw_activate(swgs):
                 on_native_start()
         else:
             return overlay_info(
-                main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
+                swgs.main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
             )
 
     def on_cb_app_open(_, swd):
@@ -7498,7 +6720,7 @@ def sw_activate(swgs):
             on_files(Path(app_exec).parent)
         else:
             return overlay_info(
-                main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
+                swgs.main_overlay, None, msg.msg_dict["lnk_error"], None, None, 3
             )
 
     def on_cb_app_settings(_, data):
@@ -7545,12 +6767,11 @@ def sw_activate(swgs):
                 artwork_name = str(Path(vicon_path).stem).split("_")[-2]
                 src_dict[artwork_path] = artwork_name
 
-            print(src_dict)
             if len(list(src_dict)) > 0:
                 on_app_rename(app_path, src_dict)
             else:
                 overlay_info(
-                    main_overlay,
+                    swgs.main_overlay,
                     None,
                     msg.msg_dict["is_nothing_to_rename"],
                     None,
@@ -7559,7 +6780,7 @@ def sw_activate(swgs):
                 )
         else:
             overlay_info(
-                main_overlay, None, msg.msg_dict["is_nothing_to_rename"], None, None, 3
+                swgs.main_overlay, None, msg.msg_dict["is_nothing_to_rename"], None, None, 3
             )
 
     def on_app_rename(app_path, src_dict):
@@ -7569,29 +6790,7 @@ def sw_activate(swgs):
             """___set new file name attribute___"""
             new_name = entry_rename.get_text().replace("_", " ")
             for src_path, src_name in src_dict.items():
-                if str(Path(src_path).parent) == str(sw_app_default_icons):
-                    split_name = str(Path(src_path).stem).split("_")
-                    target = sw_app_default_icons.joinpath(
-                        f"{split_name[0]}_{new_name}_x256.png"
-                    )
-                    exe_data.set_(str(app_path), "name", new_name)
-                    exe_data.set_(str(app_path), "default", target.name)
-                else:
-                    split_name = str(Path(src_path).stem).split("_")
-                    target = Path(src_path.replace(f"_{src_name}_", f"_{new_name}_"))
-                    exe_data.set_(str(app_path), "name", new_name)
-
-                    if "_vertical_" in target.name:
-                        exe_data.set_(str(app_path), "vertical", target.name)
-
-                    if "_horizontal_" in target.name:
-                        exe_data.set_(str(app_path), "horizontal", target.name)
-
-                    if "_artwork_" in target.name:
-                        exe_data.set_(str(app_path), "artwork", target.name)
-
-                Path(src_path).rename(target)
-                print(f"Rename: {tc.YELLOW}{src_path} {tc.GREEN}to {target}{tc.END}")
+                app_rename(app_path, src_path, src_name, new_name)
 
             on_shortcuts()
 
@@ -7603,6 +6802,34 @@ def sw_activate(swgs):
         dialog_child = dialog.get_child()
         if dialog_child is not None:
             entry_rename = dialog_child.get_first_child()
+
+
+    def app_rename(app_path, src_path, src_name, new_name):
+        """___rename application display name and image source___"""
+
+        if str(Path(src_path).parent) == str(sw_app_default_icons):
+            split_name = str(Path(src_path).stem).split("_")
+            target = sw_app_default_icons.joinpath(
+                f"{split_name[0]}_{new_name}_x256.png"
+            )
+            exe_data.set_(str(app_path), "name", new_name)
+            exe_data.set_(str(app_path), "default", target.name)
+        else:
+            split_name = str(Path(src_path).stem).split("_")
+            target = Path(src_path.replace(f"_{src_name}_", f"_{new_name}_"))
+            exe_data.set_(str(app_path), "name", new_name)
+
+            if "_vertical_" in target.name:
+                exe_data.set_(str(app_path), "vertical", target.name)
+
+            if "_horizontal_" in target.name:
+                exe_data.set_(str(app_path), "horizontal", target.name)
+
+            if "_artwork_" in target.name:
+                exe_data.set_(str(app_path), "artwork", target.name)
+
+        Path(src_path).rename(target)
+        print(f"Rename: {tc.YELLOW}{src_path} {tc.GREEN}to {target}{tc.END}")
 
     def on_cb_app_spec_exe_path(_, swd):
         """___change application path to executable file___"""
@@ -7705,58 +6932,58 @@ def sw_activate(swgs):
             or grid_view.get_name() == "left_column_view"
         ):
             if grid_view.get_model().get_item(0) is None:
-                parent_path = left_dir_list.get_file().get_path()
+                parent_path = swgs.left_dir_list.get_file().get_path()
                 if Path(parent_path).is_file():
-                    parent_path = left_dir_list.get_file().get_parent().get_path()
+                    parent_path = swgs.left_dir_list.get_file().get_parent().get_path()
                 if parent_path is None:
-                    parent_path = left_dir_list.get_file().get_uri()
+                    parent_path = swgs.left_dir_list.get_file().get_uri()
             else:
-                parent_path = left_dir_list.get_file().get_parent().get_path()
+                parent_path = swgs.left_dir_list.get_file().get_parent().get_path()
                 if parent_path is None:
-                    parent_path = left_dir_list.get_file().get_parent().get_uri()
+                    parent_path = swgs.left_dir_list.get_file().get_parent().get_uri()
 
         elif grid_view.get_name() == "right_grid_view":
             if grid_view.get_model().get_item(0) is None:
-                parent_path = right_dir_list.get_file().get_path()
+                parent_path = swgs.right_dir_list.get_file().get_path()
                 if Path(parent_path).is_file():
-                    parent_path = right_dir_list.get_file().get_parent().get_path()
+                    parent_path = swgs.right_dir_list.get_file().get_parent().get_path()
                 if parent_path is None:
-                    parent_path = right_dir_list.get_file().get_uri()
+                    parent_path = swgs.right_dir_list.get_file().get_uri()
             else:
-                parent_path = right_dir_list.get_file().get_parent().get_path()
+                parent_path = swgs.right_dir_list.get_file().get_parent().get_path()
                 if parent_path is None:
-                    parent_path = right_dir_list.get_file().get_parent().get_uri()
+                    parent_path = swgs.right_dir_list.get_file().get_parent().get_uri()
 
-        if parent_path is not None and parent_path != entry_path.get_name():
+        if parent_path is not None and parent_path != swgs.entry_path.get_name():
             update_path(parent_path)
-            entry_path.set_text(str(parent_path))
-            entry_path.set_name(str(parent_path))
+            swgs.entry_path.set_text(str(parent_path))
+            swgs.entry_path.set_name(str(parent_path))
 
         environ["SW_FILES_PARENT_PATH"] = str(parent_path)
         environ["SW_FILES_VIEW_NAME"] = str(grid_view.get_name())
 
-    def cb_ctrl_lclick_view(self, _n_press, x, y):
+    def cb_ctrl_lclick_view(self, n_press, x, y):
         """___left click on empty place in list view___"""
-
+        _ = n_press
         grid_view = self.get_widget()
         grid_view.grab_focus()
 
-        if stack_search_path.get_visible_child() == box_web:
-            stack_search_path.set_visible_child(box_path)
+        if swgs.stack_search_path.get_visible_child() == swgs.box_web:
+            swgs.stack_search_path.set_visible_child(swgs.box_path)
 
-        if stack_search_path.get_visible_child() != box_search:
+        if swgs.stack_search_path.get_visible_child() != swgs.box_search:
             set_view_parent_path(grid_view)
 
-        if stack_progress_main.get_visible_child() == media_main_grid:
-            stack_progress_main.set_visible_child(stack_panel)
+        if swgs.stack_progress_main.get_visible_child() == swgs.media_controls:
+            swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
 
         pick = grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
 
-        if stack_sidebar.get_visible_child() == frame_files_info:
+        if swgs.stack_sidebar.get_visible_child() == swgs.frame_files_info:
             on_back_main()
 
         if swgs.root_window.get_width() < 960:
-            if sidebar_revealer.get_reveal_child():
+            if swgs.sidebar_revealer.get_reveal_child():
                 on_sidebar()
 
         if pick is not None:
@@ -7889,13 +7116,15 @@ def sw_activate(swgs):
                     swgs, title, None, [Path(path).name, ""], response, func
                 )
 
-    def cb_ctrl_rclick_view(_, _n_press, x, y):
+    def cb_ctrl_rclick_view(self, n_press, x, y):
         """___right click in list view___"""
+
+        _ = self, n_press
 
         grid_view = get_list_view()
         grid_view.grab_focus()
 
-        if stack_search_path.get_visible_child() != box_search:
+        if swgs.stack_search_path.get_visible_child() != swgs.box_search:
             set_view_parent_path(grid_view)
 
         pick = grid_view.pick(x, y, Gtk.PickFlags.DEFAULT)
@@ -8152,8 +7381,8 @@ def sw_activate(swgs):
         cb_paned_factory_setup(item_list, data)
 
     def cb_paned_factory_setup(item_list, view):
-        ft_size = btn_scale_icons.get_value()
-        sc_size = btn_scale_shortcuts.get_value()
+        ft_size = swgs.btn_scale_icons.get_value()
+        sc_size = swgs.btn_scale_shortcuts.get_value()
 
         if sc_size < 156:
             sc_font = f"font_size_12"
@@ -8405,6 +7634,8 @@ def sw_activate(swgs):
                         child_overlay.set_name(str(position))
 
     def uri_factory_bind(overlay, box, image, position, info):
+        """___bind uri items to gridview___"""
+
         label = image.get_next_sibling()
         label.set_label(info.get_name())
         label.set_name(info.get_name())
@@ -8414,6 +7645,8 @@ def sw_activate(swgs):
         overlay.set_name(str(position))
 
     def shortcut_factory_bind(view, overlay, item, image, position):
+        """___bind shortcut items to gridview___"""
+
         app_path = get_swd_path(item.get_path())
         write_app_conf(item.get_path())
 
@@ -8453,25 +7686,22 @@ def sw_activate(swgs):
                 label.set_label(app_name)
                 label.set_tooltip_markup(app_name)
 
-            if platform:
-                if platform == "steam":
-                    symlink_image.set_from_file(IconPath.icon_steam_png)
-                    symlink_image.set_visible(True)
-                elif platform == "gog":
-                    symlink_image.set_from_file(IconPath.icon_gog_png)
-                    symlink_image.set_visible(True)
-                elif platform == "epic":
-                    symlink_image.set_from_file(IconPath.icon_epic_png)
-                    symlink_image.set_visible(True)
+            if platform and platform == "steam":
+                symlink_image.set_from_file(IconPath.icon_steam_png)
+                symlink_image.set_visible(True)
 
-            if h_icon:
-                icon_path = sw_app_hicons.joinpath(f"{h_icon}")
-                if icon_path.exists():
+            elif platform and platform == "gog":
+                symlink_image.set_from_file(IconPath.icon_gog_png)
+                symlink_image.set_visible(True)
+
+            elif platform and platform == "epic":
+                symlink_image.set_from_file(IconPath.icon_epic_png)
+                symlink_image.set_visible(True)
+
+            if h_icon and sw_app_hicons.joinpath(f"{h_icon}").exists():
+                    icon_path = sw_app_hicons.joinpath(f"{h_icon}")
                     image.set_filename(f"{icon_path}")
                     environ[f"{app_name}"] = f"{icon_path}"
-                else:
-                    image.set_filename(IconPath.icon_sw_svg)
-                    image.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
             else:
                 image.set_filename(IconPath.icon_sw_svg)
                 image.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
@@ -8479,6 +7709,8 @@ def sw_activate(swgs):
                 if d_icon and sw_app_default_icons.joinpath(f"{d_icon}").exists():
                     icon_path = sw_app_default_icons.joinpath(f"{d_icon}")
                     environ[f"{app_name}"] = f"{icon_path}"
+                    image.set_filename(f"{icon_path}")
+                    image.set_content_fit(Gtk.ContentFit.COVER)
 
     def set_vertical_image(app_path, image, symlink_image, label):
         """___set application vertical icon, label and tooltip markup___"""
@@ -8501,25 +7733,22 @@ def sw_activate(swgs):
                 label.set_label(app_name)
                 label.set_tooltip_markup(app_name)
 
-            if platform:
-                if platform == "steam":
-                    symlink_image.set_from_file(IconPath.icon_steam_png)
-                    symlink_image.set_visible(True)
-                elif platform == "gog":
-                    symlink_image.set_from_file(IconPath.icon_gog_png)
-                    symlink_image.set_visible(True)
-                elif platform == "epic":
-                    symlink_image.set_from_file(IconPath.icon_epic_png)
-                    symlink_image.set_visible(True)
+            if platform and platform == "steam":
+                symlink_image.set_from_file(IconPath.icon_steam_png)
+                symlink_image.set_visible(True)
 
-            if v_icon:
+            elif platform and platform == "gog":
+                symlink_image.set_from_file(IconPath.icon_gog_png)
+                symlink_image.set_visible(True)
+
+            elif platform and platform == "epic":
+                symlink_image.set_from_file(IconPath.icon_epic_png)
+                symlink_image.set_visible(True)
+
+            if v_icon and sw_app_vicons.joinpath(f"{v_icon}").exists():
                 icon_path = sw_app_vicons.joinpath(f"{v_icon}")
-                if icon_path.exists():
-                    image.set_filename(f"{icon_path}")
-                    environ[f"{app_name}"] = f"{icon_path}"
-                else:
-                    image.set_filename(IconPath.icon_sw_svg)
-                    image.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
+                image.set_filename(f"{icon_path}")
+                environ[f"{app_name}"] = f"{icon_path}"
             else:
                 image.set_filename(IconPath.icon_sw_svg)
                 image.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
@@ -8527,6 +7756,8 @@ def sw_activate(swgs):
                 if d_icon and sw_app_default_icons.joinpath(f"{d_icon}").exists():
                     icon_path = sw_app_default_icons.joinpath(f"{d_icon}")
                     environ[f"{app_name}"] = f"{icon_path}"
+                    image.set_filename(f"{icon_path}")
+                    image.set_content_fit(Gtk.ContentFit.COVER)
 
     def set_artwork_image(app_path, image, label):
         """___set artwork icon for current application"""
@@ -8538,16 +7769,11 @@ def sw_activate(swgs):
             # platform = data.get('platform')
             name = data.get("name")
             icon = data.get("artwork")
-            path = data.get("path")
+            # path = data.get("path")
 
             if name:
                 label.set_label(name.replace("&", "&amp;"))
                 label.set_tooltip_markup(name.replace("&", "&amp;"))
-
-            elif path:
-                label.set_label(app_name)
-                label.set_tooltip_markup(app_name)
-
             else:
                 label.set_label(app_name)
                 label.set_tooltip_markup(app_name)
@@ -8568,6 +7794,8 @@ def sw_activate(swgs):
             image.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
 
     def file_factory_bind(view, item, image, content_type, info):
+        """___bind files to gridview___"""
+
         label = image.get_next_sibling()
 
         if view.get_name() == "left_column_view":
@@ -8613,7 +7841,7 @@ def sw_activate(swgs):
 
             if thumb.exists():
                 file_icon = Gtk.IconPaintable.new_for_file(
-                    Gio.File.new_for_path(f"{thumb}"), btn_scale_icons.get_value(), 1
+                    Gio.File.new_for_path(f"{thumb}"), swgs.btn_scale_icons.get_value(), 1
                 )
                 try:
                     image.set_from_paintable(file_icon)
@@ -8656,7 +7884,7 @@ def sw_activate(swgs):
             if thumb.exists():
                 file_icon = Gtk.IconPaintable.new_for_file(
                     Gio.File.new_for_path(f"{thumb}"),
-                    btn_scale_icons.get_value(),
+                    swgs.btn_scale_icons.get_value(),
                     1,
                 )
                 try:
@@ -8957,10 +8185,12 @@ def sw_activate(swgs):
 
             file_label.set_label(f"{f_modified}\n{f_created}")
 
-    def cb_volume_ops(_, _volume):
+    def cb_volume_ops(self, volume):
         """___mount unmount volume changed___"""
 
-        if scrolled_gvol.get_child() is None:
+        _ = self, volume
+
+        if swgs.scrolled_gvol.get_child() is None:
             add_gvol_view()
 
         return update_gvolume()
@@ -8977,7 +8207,7 @@ def sw_activate(swgs):
                 try:
                     update_grid_view(mount_path)
                 except PermissionError as e:
-                    overlay_info(main_overlay, None, e, None, None, 3)
+                    overlay_info(swgs.main_overlay, None, e, None, None, 3)
         else:
             gmnt = gvol.get_mount()
 
@@ -8993,7 +8223,7 @@ def sw_activate(swgs):
                     try:
                         update_grid_view(mount_path)
                     except PermissionError as e:
-                        overlay_info(main_overlay, None, e, None, None, 3)
+                        overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
                 elif mount_path is None:
                     uri = gmnt.get_default_location().get_uri()
@@ -9012,8 +8242,8 @@ def sw_activate(swgs):
             new_uri = str(new_uri) + "/"
 
         update_path(new_uri)
-        entry_path.set_text(str(new_uri))
-        entry_path.set_name(str(new_uri))
+        swgs.entry_path.set_text(str(new_uri))
+        swgs.entry_path.set_name(str(new_uri))
 
         swgs.cur_dir = Gio.File.new_for_uri(new_uri)
         swgs.f_mon = swgs.cur_dir.monitor(Gio.FileMonitorFlags.WATCH_MOVES, None)
@@ -9029,11 +8259,7 @@ def sw_activate(swgs):
             content_type = ginfo.get_content_type()
 
         if content_type is None:
-            swgs.default_dir = (
-                swgs.cfg.get("default_dir")
-                if swgs.cfg.get("default_dir")
-                else Path.home()
-            )
+            swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
             on_files(swgs.default_dir)
 
         elif content_type == dir_mime_types[0]:
@@ -9092,7 +8318,7 @@ def sw_activate(swgs):
                 try:
                     update_grid_view(mount_path)
                 except PermissionError as e:
-                    return overlay_info(main_overlay, None, e, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
             elif mount_path is None:
                 uri = self.get_mount().get_default_location().get_uri()
@@ -9100,7 +8326,7 @@ def sw_activate(swgs):
                     try:
                         update_grid_view_uri(uri)
                     except PermissionError as e:
-                        return overlay_info(main_overlay, None, e, None, None, 3)
+                        return overlay_info(swgs.main_overlay, None, e, None, None, 3)
             else:
                 raise ValueError(f"{tc.RED}{self.get_name()} mount error{tc.END}")
 
@@ -9116,7 +8342,7 @@ def sw_activate(swgs):
                 try:
                     update_grid_view(unmount_path)
                 except PermissionError as e:
-                    return overlay_info(main_overlay, None, e, None, None, 3)
+                    return overlay_info(swgs.main_overlay, None, e, None, None, 3)
 
     def cb_gvol_factory_setup(_, list_item):
         """___bind items in column view___"""
@@ -9494,8 +8720,9 @@ def sw_activate(swgs):
         image.set_from_file(IconPath.icon_audio)
         label.set_label(Path(str_item).stem.capitalize())
 
-        if media_file.get_file() is not None:
-            if media_file.get_file().get_path() == str_item:
+        if swgs.media_controls.get_file() is not None:
+            if swgs.media_controls.get_file().get_path() == str_item:
+                swgs.current_playlist_item = str_item
                 box.add_css_class("accent_background")
                 label.add_css_class("accent_label")
 
@@ -9792,7 +9019,7 @@ def sw_activate(swgs):
             write_app_stat(stat_path, "Fps", fps_in)
             print(f"{tc.VIOLET2}AVERAGE_FPS: {tc.GREEN}{fps_in}{tc.END}")
 
-        if main_stack.get_visible_child_name() == "startapp_page":
+        if swgs.main_stack.get_visible_child_name() == "startapp_page":
             total_time = read_app_stat(stat_path, "Time")
             str_time = f"{msg.msg_dict['total_time']}: {total_time}"
             swgs.label_time.set_label(str_time)
@@ -9860,7 +9087,7 @@ def sw_activate(swgs):
         wine, exist = check_wine()
         if not exist:
             request_wine(wine)
-            t_info = GLib.timeout_add(100, wait_exe_proc, progress_main, app_suffix)
+            t_info = GLib.timeout_add(100, wait_exe_proc, swgs.progress_main, app_suffix)
             timeout_list.append(t_info)
         else:
             swgs.root_window.set_hide_on_close(True)
@@ -9896,8 +9123,8 @@ def sw_activate(swgs):
                 thread_start = Thread(target=debug_vulkan)
                 thread_start.start()
 
-        if not progress_main.is_visible():
-            t_info = GLib.timeout_add(100, wait_exe_proc, progress_main, app_suffix)
+        if not swgs.progress_main.is_visible():
+            t_info = GLib.timeout_add(100, wait_exe_proc, swgs.progress_main, app_suffix)
             timeout_list.append(t_info)
 
             winedevice = []
@@ -9930,10 +9157,8 @@ def sw_activate(swgs):
                 environ["FRAGMENT_NUM"] = str(getenv("FRAGMENT_INDEX"))
             return False
 
-        stack_progress_main.set_visible_child(progress_main_grid)
+        swgs.stack_progress_main.set_visible_child(swgs.progress_main_grid)
         bar.set_visible(True)
-        # bar.set_show_text(True)
-        # bar.set_text(progress_dict["app_loading"])
         bar.pulse()
         return True
 
@@ -9963,8 +9188,8 @@ def sw_activate(swgs):
 
         t = Thread(target=cs_wine, args=(func_wine, app_name, app_path))
         t.start()
-        progress_main.set_name("create_shortcut")
-        GLib.timeout_add(100, progress_on_thread, progress_main, t, None)
+        swgs.progress_main.set_name("create_shortcut")
+        GLib.timeout_add(100, progress_on_thread, swgs.progress_main, t, None)
 
     def on_change_pfx_setup(_, item_list):
         """___setup change wine items___"""
@@ -10080,7 +9305,7 @@ def sw_activate(swgs):
             trm.start()
             GLib.timeout_add(100, check_alive, trm, update_exe_data, None, None)
 
-            bar = progress_main
+            bar = swgs.progress_main
             bar.set_name("pfx_remove")
 
             t = Thread(target=on_pfx_remove)
@@ -10106,7 +9331,7 @@ def sw_activate(swgs):
     def cb_btn_pfx_reinstall():
         """___reinstall current prefix___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("pfx_reinstall")
         t = Thread(target=on_pfx_reinstall)
         t.start()
@@ -10116,7 +9341,7 @@ def sw_activate(swgs):
     def cb_btn_pfx_backup():
         """___backup current prefix___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("pfx_backup")
 
         t = Thread(target=on_pfx_backup)
@@ -10127,7 +9352,7 @@ def sw_activate(swgs):
     def cb_btn_pfx_restore():
         """___restore current prefix___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("pfx_restore")
         t = Thread(target=on_pfx_restore)
         t.start()
@@ -10137,7 +9362,7 @@ def sw_activate(swgs):
     def cb_btn_app_saves_backup():
         """___backup of app saves___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("app_saves_backup")
         t = Thread(target=on_app_saves_backup)
         t.start()
@@ -10147,7 +9372,7 @@ def sw_activate(swgs):
     def cb_btn_app_saves_restore():
         """___restoring saves from backup___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("app_saves_restore")
 
         t = Thread(target=on_app_saves_restore)
@@ -10282,7 +9507,7 @@ def sw_activate(swgs):
     def cb_btn_winecfg():
         """___run wine settings___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("winecfg")
 
         thread = Thread(target=on_winecfg)
@@ -10292,7 +9517,7 @@ def sw_activate(swgs):
     def cb_btn_wineconsole():
         """___run wine console___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("wineconsole")
         thread = Thread(target=on_wineconsole)
         thread.start()
@@ -10301,7 +9526,7 @@ def sw_activate(swgs):
     def cb_btn_regedit():
         """___run wine regedit___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("regedit")
         thread = Thread(target=on_regedit)
         thread.start()
@@ -10310,7 +9535,7 @@ def sw_activate(swgs):
     def cb_btn_file_explorer():
         """___run wine file explorer___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("winefile")
 
         thread = Thread(target=on_explorer)
@@ -10320,7 +9545,7 @@ def sw_activate(swgs):
     def cb_btn_uninstaller():
         """___run wine uninstaller___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("uninstaller")
         thread = Thread(target=on_uninstaller)
         thread.start()
@@ -10333,10 +9558,10 @@ def sw_activate(swgs):
     def on_winetricks():
         """___show winetricks list___"""
 
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
-        btn_back_main.set_visible(True)
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
+        swgs.btn_back_main.set_visible(True)
 
-        if main_stack.get_visible_child() == scrolled_winetricks:
+        if swgs.main_stack.get_visible_child() == swgs.scrolled_winetricks:
             pass
         else:
             add_winetricks_view()
@@ -10347,9 +9572,9 @@ def sw_activate(swgs):
 
             on_show_hidden_widgets(vw_dict["winetricks"])
 
-            main_stack.set_visible_child(scrolled_winetricks)
-            swgs.scrolled_dll.set_min_content_width(mon_width * 0.2)
-            swgs.scrolled_fonts.set_min_content_width(mon_width * 0.2)
+            swgs.main_stack.set_visible_child(swgs.scrolled_winetricks)
+            swgs.scrolled_dll.set_min_content_width(swgs.mon_width * 0.2)
+            swgs.scrolled_fonts.set_min_content_width(swgs.mon_width * 0.2)
 
             update_color_scheme()
 
@@ -10391,7 +9616,7 @@ def sw_activate(swgs):
     def cb_btn_install_dll(_):
         """___install changed dll from winetricks list___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("install_dll")
         changed_dll = list(dict.fromkeys(install_dll_list))
         sample_dll = (
@@ -10414,16 +9639,16 @@ def sw_activate(swgs):
         else:
             install_dll_list.clear()
             text_message = msg.msg_dict["no_dll"]
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def on_download_wine():
         """___show wine download list___"""
 
-        btn_back_main.set_visible(True)
+        swgs.btn_back_main.set_visible(True)
 
-        if scrolled_install_wine.get_child():
-            if main_stack.get_visible_child_name() != vw_dict["install_wine"]:
-                set_settings_widget(main_stack, vw_dict["install_wine"], None)
+        if swgs.scrolled_install_wine.get_child():
+            if swgs.main_stack.get_visible_child_name() != vw_dict["install_wine"]:
+                set_settings_widget(swgs.main_stack, vw_dict["install_wine"], None)
             update_wine_view()
             activate_install_wine_settings()
         else:
@@ -10440,21 +9665,26 @@ def sw_activate(swgs):
 
         t = Thread(target=echo_func_name, args=("try_get_wine_ver",))
         t.start()
-        progress_main.set_name("install_wine")
-        timeout_info = GLib.timeout_add(100, progress_on_thread, progress_main, t, None)
+        swgs.progress_main.set_name("install_wine")
+        timeout_info = GLib.timeout_add(100, progress_on_thread, swgs.progress_main, t, None)
         timeout_list.append(timeout_info)
 
     def update_wine_view():
         """___Update wine view list model___"""
 
         winever_data, _, _ = get_wine_dicts()
+
         for wine, dropdown in zip(wine_list, dropdown_download_wine_list):
             download_wine_model = dropdown.get_model()
             download_wine_model.remove_all()
+
             if winever_data.get(wine):
                 lst = winever_data.get(wine)
                 if lst:
                     lst = [Path(Path(x).stem).stem for x in lst.split(" ")]
+                    if wine == "wine_steam_proton":
+                        lst = sort_by_digit(lst)
+
                     for w in list(dict.fromkeys(lst)):
                         if w != "":
                             wine_dir = Gtk.StringObject.new(str(w))
@@ -10481,7 +9711,7 @@ def sw_activate(swgs):
     def cb_btn_download_wine(self, dropdown):
         """___download changed wine___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("install_wine")
         wine_ver = dropdown.get_selected_item().get_string()
         wine_ver = wine_ver.replace("-amd64", "").replace("-x86_64", "")
@@ -10516,7 +9746,7 @@ def sw_activate(swgs):
     def cb_btn_remove_wine(self, dropdown):
         """___remove changed wine___"""
 
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("install_wine")
         wine_ver = dropdown.get_selected_item().get_string()
         wine_ver = wine_ver.replace("-amd64", "").replace("-x86_64", "")
@@ -10626,12 +9856,12 @@ def sw_activate(swgs):
         """___show gog library view___"""
 
         on_show_hidden_widgets(vw_dict["gog_data"])
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
-        btn_back_main.set_visible(True)
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
+        swgs.btn_back_main.set_visible(True)
 
-        if scrolled_gog_data.get_child() is not None:
-            if main_stack.get_visible_child_name() != vw_dict["gog_data"]:
-                main_stack.set_visible_child(scrolled_gog_data)
+        if swgs.scrolled_gog_data.get_child():
+            if swgs.main_stack.get_visible_child_name() != vw_dict["gog_data"]:
+                swgs.main_stack.set_visible_child(swgs.scrolled_gog_data)
                 if update:
                     update_gog_flow()
                 set_installed_data("gog")
@@ -10643,10 +9873,23 @@ def sw_activate(swgs):
             if sw_gog_auth.exists() and sw_gog_db.exists():
                 Thread(target=refresh_gog_token).start()
                 add_gog_data_view()
-                update_gog_flow()
+                user_data = []
+                t = Thread(target=read_gog_data, args=(user_data,))
+                t.start()
+                GLib.timeout_add(33, check_alive, t, update_gog_flow, (user_data,), None)
                 set_installed_data("gog")
             else:
                 on_gog_auth()
+
+    def read_gog_data(data=[]):
+        """___reading gog library data___"""
+
+        db = read_json_data(sw_gog_db)
+        dt = read_json_data(sw_gog_dt)
+        user_info = read_json_data(sw_gog_user)
+        data.append(db)
+        data.append(dt)
+        data.append(user_info)
 
     def set_installed_data(data_name):
         """___checking installed gog games___"""
@@ -10665,26 +9908,27 @@ def sw_activate(swgs):
 
         for btn in btn_list:
             box = btn.get_parent()
-            btn_remove = box.get_last_child()
-            image = btn.get_child().get_first_child()
-            label = btn.get_child().get_last_child()
+            if box is not None:
+                btn_remove = box.get_last_child()
+                image = btn.get_child().get_first_child()
+                label = btn.get_child().get_last_child()
 
-            image.set_from_file(IconPath.icon_download)
-            label.set_label(msg.msg_dict["install"])
-            btn.remove_css_class("accent_color")
-            btn.add_css_class("install")
-            btn.set_sensitive(True)
-            btn_remove.set_visible(False)
+                image.set_from_file(IconPath.icon_download)
+                label.set_label(msg.msg_dict["install"])
+                btn.remove_css_class("accent_color")
+                btn.add_css_class("install")
+                btn.set_sensitive(True)
+                btn_remove.set_visible(False)
 
-            gdata = data.get(btn.get_name())
-            if gdata:
-                path = gdata.get("path")
-                if gdata.get("installed") and path and Path(path).exists():
-                    image.set_from_file(IconPath.icon_start)
-                    label.set_label(msg.msg_dict["run"])
-                    btn.remove_css_class("install")
-                    btn.add_css_class("accent_color")
-                    btn_remove.set_visible(True)
+                gdata = data.get(btn.get_name())
+                if gdata:
+                    path = gdata.get("path")
+                    if gdata.get("installed") and path and Path(path).exists():
+                        image.set_from_file(IconPath.icon_start)
+                        label.set_label(msg.msg_dict["run"])
+                        btn.remove_css_class("install")
+                        btn.add_css_class("accent_color")
+                        btn_remove.set_visible(True)
 
     def cb_btn_remove_gog_game(self, name):
         """___remove gog game local directory___"""
@@ -10857,7 +10101,7 @@ def sw_activate(swgs):
         if not Path(cover).exists():
             cover = IconPath.icon_gog_art
 
-        bar = UpdateContentWindow(
+        bar = SwUpdateContentWindow(
             app=swgs,
             icon=IconPath.icon_gog_logo,
             cover=cover,
@@ -11042,12 +10286,12 @@ def sw_activate(swgs):
         """___show epic games library view___"""
 
         on_show_hidden_widgets(vw_dict["epic_data"])
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
-        btn_back_main.set_visible(True)
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
+        swgs.btn_back_main.set_visible(True)
 
-        if scrolled_epic_data.get_child():
-            if main_stack.get_visible_child_name() != vw_dict["epic_data"]:
-                main_stack.set_visible_child(scrolled_epic_data)
+        if swgs.scrolled_epic_data.get_child():
+            if swgs.main_stack.get_visible_child_name() != vw_dict["epic_data"]:
+                swgs.main_stack.set_visible_child(swgs.scrolled_epic_data)
                 if update:
                     update_epic_flow()
                 set_installed_data("epic")
@@ -11058,13 +10302,23 @@ def sw_activate(swgs):
         else:
             if sw_epic_auth.exists() and sw_epic_items.exists():
                 result = []
-                t = Thread(target=refresh_epic_token, args=(None, 3.0, result))
-                t.start()
+                Thread(target=refresh_epic_token, args=(None, 3.0, result)).start()
                 add_epic_data_view()
-                update_epic_flow()
+                user_data = []
+                t = Thread(target=read_epic_data, args=(user_data,))
+                t.start()
+                GLib.timeout_add(33, check_alive, t, update_epic_flow, (user_data,), None)
                 set_installed_data("epic")
             else:
                 on_epic_auth()
+
+    def read_epic_data(data=[]):
+        """___reading epic library data___"""
+
+        auth_info = read_json_data(sw_epic_auth)
+        db = read_json_data(sw_epic_items)
+        data.append(auth_info)
+        data.append(db)
 
     def on_result_err(result, result_type, title="", error="", data={}):
         """___"""
@@ -11244,7 +10498,7 @@ def sw_activate(swgs):
                         print(f"{tc.RED}Corrupted image! Set to default epic cover...{tc.END}")
                         cover = IconPath.icon_epic_art
 
-                bar = UpdateContentWindow(
+                bar = SwUpdateContentWindow(
                     app=swgs,
                     icon=IconPath.icon_epic_logo,
                     cover=f"{cover}",
@@ -11484,13 +10738,13 @@ def sw_activate(swgs):
         web_box.append(load_title)
         web_box.append(load_flow)
 
-        scrolled_login_page.set_min_content_width(mon_width * 0.25)
-        scrolled_login_page.set_min_content_height(mon_width * 0.25)
-        scrolled_login_page.set_child(web_box)
+        swgs.scrolled_login_page.set_min_content_width(swgs.mon_width * 0.25)
+        swgs.scrolled_login_page.set_min_content_height(swgs.mon_width * 0.25)
+        swgs.scrolled_login_page.set_child(web_box)
 
     def cb_entry_web_search_focus(_, entry_search):
 
-        if main_overlay.get_last_child() == grid_info:
+        if swgs.main_overlay.get_last_child() == swgs.grid_info:
             add_virtual_keyboard(entry_search)
 
         if rc_data.get("device_connected"):
@@ -11508,33 +10762,31 @@ def sw_activate(swgs):
         """___show login webview page___"""
 
         on_show_hidden_widgets(vw_dict["web_view"])
-        environ["LAST_VIEW_PAGE"] = str(main_stack.get_visible_child_name())
-        btn_back_main.set_visible(True)
+        environ["LAST_VIEW_PAGE"] = str(swgs.main_stack.get_visible_child_name())
+        swgs.btn_back_main.set_visible(True)
 
-        if notebook_web.get_nth_page(0) is None:
+        if swgs.notebook_web.get_nth_page(0) is None:
             create_web_view()
 
-        if not scrolled_login_page.get_child():
+        if not swgs.scrolled_login_page.get_child():
             add_login_page()
 
-        if stack_web.get_visible_child() == overlay_web:
-            stack_web.set_visible_child(scrolled_login_page)
+        if swgs.stack_web.get_visible_child() == swgs.overlay_web:
+            swgs.stack_web.set_visible_child(swgs.scrolled_login_page)
 
-        stack_search_path.set_visible_child(box_web)
-        stack_web.set_visible_child(scrolled_login_page)
+        swgs.stack_search_path.set_visible_child(swgs.box_web)
+        swgs.stack_web.set_visible_child(swgs.scrolled_login_page)
 
-        return set_settings_widget(main_stack, vw_dict["web_view"], None)
+        set_settings_widget(swgs.main_stack, vw_dict["web_view"], None)
 
     def on_install_launchers():
         """___show launchers grid view___"""
 
-        btn_back_main.set_visible(True)
+        swgs.btn_back_main.set_visible(True)
 
-        if scrolled_install_launchers.get_child() is not None:
-            if main_stack.get_visible_child_name() != vw_dict["install_launchers"]:
-                return set_settings_widget(
-                    main_stack, vw_dict["install_launchers"], None
-                )
+        if swgs.scrolled_install_launchers.get_child() is not None:
+            if swgs.main_stack.get_visible_child_name() != vw_dict["install_launchers"]:
+                set_settings_widget(swgs.main_stack, vw_dict["install_launchers"], None)
             else:
                 activate_install_launchers_settings()
         else:
@@ -11546,7 +10798,7 @@ def sw_activate(swgs):
 
         self.remove_css_class("install")
         self.add_css_class("installing")
-        bar = progress_main
+        bar = swgs.progress_main
         bar.set_name("install_launchers")
         t = Thread(target=run_install_launchers, args=[self.get_name()])
         t.start()
@@ -11573,12 +10825,11 @@ def sw_activate(swgs):
 
     def set_settings_widget(stack, view_widget, title):
         """___activate settings submenu___"""
-
-        app_name = str(get_out())
         try:
             on_app_conf_activate(view_widget)
         except Exception as e:
             print(e)
+            app_name = str(get_out())
             if stack.get_visible_child().get_name() == "launch_settings":
                 text_message = [
                     msg.msg_dict["app_conf_incorrect"] + f" {app_name}.",
@@ -11614,7 +10865,7 @@ def sw_activate(swgs):
         visible_name = str(stack.get_visible_child().get_name())
 
         if visible_name in view_widgets and visible_name != view_widget:
-            if stack == stack_settings:
+            if stack == swgs.stack_settings:
                 stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
             else:
                 # stack.set_transition_type(Gtk.StackTransitionType.ROTATE_LEFT)
@@ -11622,7 +10873,7 @@ def sw_activate(swgs):
 
             stack.set_visible_child(widget)
             if type(widget) == Gtk.ScrolledWindow:
-                widget.set_min_content_width(mon_width * 0.2)
+                widget.set_min_content_width(swgs.mon_width * 0.2)
 
         update_color_scheme()
 
@@ -11689,10 +10940,12 @@ def sw_activate(swgs):
         set_sw_logo()
 
     def activate_global_settings():
+        """___activate interface settings___"""
+
         swgs.colorscheme = swgs.cfg.get("color_scheme")
         update_color_scheme()
-        btn_scale_icons.set_value(int(swgs.cfg.get("icon_size")))
-        btn_scale_shortcuts.set_value(int(swgs.cfg.get("shortcut_size")))
+        swgs.btn_scale_icons.set_value(int(swgs.cfg.get("icon_size")))
+        swgs.btn_scale_shortcuts.set_value(int(swgs.cfg.get("shortcut_size")))
 
         if swgs.cfg.get("autostart") == "1":
             swgs.switch_autostart.set_active(True)
@@ -11731,13 +10984,13 @@ def sw_activate(swgs):
             swgs.switch_auto_hide_top.set_active(True)
         else:
             swgs.switch_auto_hide_top.set_active(False)
-            top_headerbar_revealer.set_reveal_child(True)
+            swgs.top_headerbar_revealer.set_reveal_child(True)
 
         if swgs.cfg.get("auto_hide_bottom_header") == "on":
             swgs.switch_auto_hide_bottom.set_active(True)
         else:
             swgs.switch_auto_hide_bottom.set_active(False)
-            bottom_headerbar_revealer.set_reveal_child(True)
+            swgs.bottom_headerbar_revealer.set_reveal_child(True)
 
         if swgs.cfg.get("renderer") == "vulkan":
             swgs.switch_vulkan.set_active(True)
@@ -11750,6 +11003,7 @@ def sw_activate(swgs):
             swgs.switch_wc_position.set_active(False)
 
         swgs.entry_def_dir.set_placeholder_text(swgs.cfg.get("default_dir"))
+        swgs.entry_def_game_dir.set_placeholder_text(swgs.cfg.get("default_game_dir"))
         swgs.dropdown_shaders.set_selected(int(swgs.cfg.get("shader_src")))
         swgs.root_window.set_default_size(
             int(swgs.cfg.get("width")), int(swgs.cfg.get("height"))
@@ -11765,10 +11019,12 @@ def sw_activate(swgs):
     def on_launch_settings():
         """___open application settings menu___"""
 
-        if scrolled_launch_settings.get_child() is not None:
-            if main_stack.get_visible_child().get_name() != vw_dict["launch_settings"]:
+        if swgs.scrolled_launch_settings.get_child() is not None:
+            if swgs.main_stack.get_visible_child().get_name() != vw_dict["launch_settings"]:
                 set_settings_widget(
-                    stack_settings, vw_dict["launch_settings"], swgs.pref_group_title
+                    swgs.stack_settings,
+                    vw_dict["launch_settings"],
+                    swgs.pref_group_title
                 )
             else:
                 pass
@@ -11779,7 +11035,7 @@ def sw_activate(swgs):
         """___Show application configuration chooser window___"""
 
         data = list()
-        app_conf_replace = AppConfReplace(swgs, data)
+        app_conf_replace = SwAppConfReplace(swgs, data)
         app_conf_replace.run()
 
     def on_app_conf_activate(x_settings):
@@ -12165,11 +11421,9 @@ def sw_activate(swgs):
         if combo.get_selected() != 0:
             t = Thread(target=on_regedit_patch)
             t.start()
-            stack_progress_main.set_visible_child(progress_main_grid)
-            progress_main.set_visible(True)
-            # progress_main.set_show_text(True)
-            # progress_main.set_text(msg.tt_dict["registry"])
-            spinner.start()
+            swgs.stack_progress_main.set_visible_child(swgs.progress_main_grid)
+            swgs.progress_main.set_visible(True)
+            swgs.spinner.start()
             GLib.timeout_add(100, check_alive, t, on_stop, None, None)
 
     def on_fps_adjustment(self):
@@ -12262,10 +11516,10 @@ def sw_activate(swgs):
     def on_mangohud_settings():
         """___activate mangohud settings page___"""
 
-        if scrolled_mangohud_settings.get_child() is not None:
-            if main_stack.get_visible_child_name() != vw_dict["mangohud_settings"]:
-                return set_settings_widget(
-                    stack_settings,
+        if swgs.scrolled_mangohud_settings.get_child() is not None:
+            if swgs.main_stack.get_visible_child_name() != vw_dict["mangohud_settings"]:
+                set_settings_widget(
+                    swgs.stack_settings,
                     vw_dict["mangohud_settings"],
                     swgs.pref_group_mh_title,
                 )
@@ -12323,7 +11577,7 @@ def sw_activate(swgs):
             button.set_sensitive(True)
 
         self.set_sensitive(False)
-        thread_preview = Thread(target=on_mangohud_preview, args=(mon_height,))
+        thread_preview = Thread(target=on_mangohud_preview, args=(swgs.hud_size,))
         thread_preview.start()
         GLib.timeout_add(1000, check_alive, thread_preview, unlock_button, self, None)
 
@@ -12466,8 +11720,8 @@ def sw_activate(swgs):
             svg_logo = sw_gui_icons.joinpath(f"{sw_logo_custom}")
             create_svg_logo(accent_color, logo_colorscheme, f"{svg_logo}")
 
-        on_toggled_custom(btn_custom, pic_custom)
-        btn_custom.set_active(True)
+        on_toggled_custom(swgs.btn_custom, pic_custom)
+        swgs.btn_custom.set_active(True)
 
     def cb_change_icon_color(_, child):
         """___set changed color for the built-in icon theme___"""
@@ -12478,7 +11732,7 @@ def sw_activate(swgs):
         child.get_child().get_last_child().set_visible(True)
         icon_color = child.get_name()
         environ["SW_ICON_COLOR"] = str(icon_color)
-        set_gtk_icon_theme_name(gtk_settings, icon_color)
+        set_gtk_icon_theme_name(swgs.gtk_settings, icon_color)
 
     def change_icon_color():
         """___set default color for the built-in icon theme___"""
@@ -12491,7 +11745,7 @@ def sw_activate(swgs):
             if box.get_name() == icon_color:
                 box.set_visible(True)
 
-        set_gtk_icon_theme_name(gtk_settings, icon_color)
+        set_gtk_icon_theme_name(swgs.gtk_settings, icon_color)
 
     def cb_change_wc_style(_, child):
         """___set changed style for the window control buttons___"""
@@ -12522,15 +11776,15 @@ def sw_activate(swgs):
         """___set changed color for the built-in icon theme___"""
 
         gtk_settings_.props.gtk_icon_theme_name = f"SWSuru++-{icon_color_}"
-        print(f"{tc.VIOLET}BUILTIN_ICONS: {tc.BLUE}SWSuru++-{icon_color_}{tc.END}")
+        print(f"{tc.VIOLET2}BUILTIN_ICONS: {tc.BLUE}SWSuru++-{icon_color_}{tc.END}")
 
     def on_vkbasalt_settings():
         """___activate vkbasalt settings page___"""
 
-        if scrolled_vkbasalt_settings.get_child() is not None:
-            if main_stack.get_visible_child_name() != vw_dict["vkbasalt_settings"]:
-                return set_settings_widget(
-                    stack_settings,
+        if swgs.scrolled_vkbasalt_settings.get_child() is not None:
+            if swgs.main_stack.get_visible_child_name() != vw_dict["vkbasalt_settings"]:
+                set_settings_widget(
+                    swgs.stack_settings,
                     vw_dict["vkbasalt_settings"],
                     swgs.pref_group_vk_title,
                 )
@@ -12593,12 +11847,12 @@ def sw_activate(swgs):
     def on_global_settings():
         """___activate insterface settings page___"""
 
-        btn_back_main.set_visible(True)
+        swgs.btn_back_main.set_visible(True)
 
-        if scrolled_global_settings.get_child() is not None:
-            if main_stack.get_visible_child_name() != vw_dict["global_settings"]:
-                return set_settings_widget(
-                    main_stack,
+        if swgs.scrolled_global_settings.get_child() is not None:
+            if swgs.main_stack.get_visible_child_name() != vw_dict["global_settings"]:
+                set_settings_widget(
+                    swgs.main_stack,
                     vw_dict["global_settings"],
                     None,
                 )
@@ -12632,19 +11886,16 @@ def sw_activate(swgs):
             result = None
         else:
             if result.get_path() is not None:
+                cur_path = get_swd_path(data)
                 new_path = result.get_path()
+                check_arg(str(new_path))
                 write_app_conf(Path(new_path))
-
-                with open(data, "w", encoding="utf-8") as f:
-                    f.write(f'Exec="{new_path}"')
-                    f.close()
-                print(
-                    f"{tc.YELLOW}Writing new executable path: "
-                    + f"{tc.RED}{new_path}{tc.END}"
-                )
+                write_exe_to_swd(data, new_path)
+                replace_app_data(cur_path, new_path)
+                update_exe_data()
             else:
                 text_message = msg.msg_dict["correct_path"]
-                overlay_info(main_overlay, None, text_message, None, None, 3)
+                overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
         return result
 
@@ -12657,7 +11908,7 @@ def sw_activate(swgs):
     #     else:
     #         print(result)
 
-    def get_folder(self, res):
+    def get_folder(self, res, data):
         """___async callback result with changed path___"""
 
         try:
@@ -12666,8 +11917,12 @@ def sw_activate(swgs):
             print(e.message)
             result = None
         else:
-            swgs.entry_def_dir.set_text(str(result.get_path()))
-            on_def_dir()
+            if data == swgs.entry_def_dir:
+                swgs.entry_def_dir.set_text(str(result.get_path()))
+                on_def_dir()
+            elif data == swgs.entry_def_game_dir:
+                swgs.entry_def_game_dir.set_text(str(result.get_path()))
+                on_def_game_dir()
 
         return result
 
@@ -12679,6 +11934,7 @@ def sw_activate(swgs):
             parent=swgs.root_window,
             cancellable=Gio.Cancellable(),
             callback=get_folder,
+            user_data=swgs.entry_def_dir,
         )
 
     def cb_entry_def_dir(_, position):
@@ -12694,7 +11950,55 @@ def sw_activate(swgs):
             swgs.cfg["default_dir"] = f"{string}"
         else:
             text_message = str_wrong_path
-            return overlay_info(main_overlay, None, text_message, None, None, 3)
+            return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
+
+    def cb_btn_def_game_dir(_):
+        """___run dialog directory selection___"""
+
+        dialog = SwDialogDirectory(title=sw_program_name)
+        dialog.select_folder(
+            parent=swgs.root_window,
+            cancellable=Gio.Cancellable(),
+            callback=get_folder,
+            user_data=swgs.entry_def_game_dir,
+        )
+
+    def cb_entry_def_game_dir(_, position):
+        """___set the default directory to open files___"""
+        if position:
+            return on_def_game_dir()
+
+    def on_def_game_dir():
+        """___set the default directory to open files___"""
+
+        target = swgs.entry_def_game_dir.get_text()
+        if target != "" and Path(target).exists():
+            if not force_symlink(target):
+                message = f"{sw_game_library} {str(msg.msg_dict.get("file_non_writable")).lower()}!"
+                SwCrier(text_message=[message], message_type="ERROR").run()
+            else:
+                swgs.default_game_dir = f"{target}"
+                swgs.cfg["default_game_dir"] = f"{target}"
+        else:
+            text_message = str_wrong_path
+            overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
+
+    def force_symlink(target):
+        """___create symlink for defaul game directory___"""
+
+        if sw_game_library.is_symlink():
+            if not any(sw_gog_games.iterdir()):
+                sw_gog_games.rmdir()
+
+            if not any(sw_epic_games.iterdir()):
+                sw_epic_games.rmdir()
+
+            sw_game_library.unlink()
+            check_game_dir(target)
+        else:
+            return False
+
+        return True
 
     def cb_lang_setup(_, item_list):
         """___setup language item list___"""
@@ -12767,11 +12071,13 @@ def sw_activate(swgs):
             environ["SW_OPENGL"] = "1"
             swgs.cfg["opengl_bg"] = "True"
             swgs.dropdown_shaders.set_sensitive(True)
+            swgs.left_grid_view.add_css_class("opengl_bg")
 
         elif not self.get_active():
             environ["SW_OPENGL"] = "0"
             swgs.cfg["opengl_bg"] = "False"
             swgs.dropdown_shaders.set_sensitive(False)
+            swgs.left_grid_view.remove_css_class("opengl_bg")
 
     def on_switch_vulkan_renderer(self, _):
         """___enable or disable vulkan renderer___"""
@@ -12837,8 +12143,8 @@ def sw_activate(swgs):
         elif getenv("SW_SYS_ICON_THEME"):
             sys_icons = getenv("SW_SYS_ICON_THEME")
         else:
-            environ["SW_SYS_ICON_THEME"] = gtk_settings.props.gtk_icon_theme_name
-            sys_icons = gtk_settings.props.gtk_icon_theme_name
+            environ["SW_SYS_ICON_THEME"] = swgs.gtk_settings.props.gtk_icon_theme_name
+            sys_icons = swgs.gtk_settings.props.gtk_icon_theme_name
 
         return sys_icons
 
@@ -12851,19 +12157,19 @@ def sw_activate(swgs):
             if icon_theme and icon_theme != "custom":
                 environ["SW_ICON_THEME"] = "custom"
                 sys_icons = get_sys_icons()
-                gtk_settings.props.gtk_icon_theme_name = f"{sys_icons}"
-                print(f"{tc.VIOLET}SYSTEM_ICONS: {tc.BLUE}{sys_icons}{tc.END}")
+                swgs.gtk_settings.props.gtk_icon_theme_name = f"{sys_icons}"
+                print(f"{tc.VIOLET2}SYSTEM_ICONS: {tc.GREEN}{sys_icons}{tc.END}")
 
         if not self.get_active():
             if icon_theme and icon_theme != "builtin":
                 environ["SW_ICON_THEME"] = "builtin"
                 icon_color = getenv("SW_ICON_COLOR")
                 if icon_color is not None:
-                    gtk_settings.props.gtk_icon_theme_name = f"SWSuru++-{icon_color}"
-                    print(f"{tc.VIOLET}BUILTIN_ICONS: {tc.BLUE}SWSuru++-{icon_color}{tc.END}")
+                    swgs.gtk_settings.props.gtk_icon_theme_name = f"SWSuru++-{icon_color}"
+                    print(f"{tc.VIOLET2}BUILTIN_ICONS: {tc.GREEN}SWSuru++-{icon_color}{tc.END}")
                 else:
-                    gtk_settings.props.gtk_icon_theme_name = "SWSuru++-blue"
-                    print(f"{tc.VIOLET}BUILTIN_ICONS: {tc.BLUE}SWSuru++-blue{tc.END}")
+                    swgs.gtk_settings.props.gtk_icon_theme_name = "SWSuru++-blue"
+                    print(f"{tc.VIOLET2}BUILTIN_ICONS: {tc.GREEN}SWSuru++-blue{tc.END}")
 
     def on_switch_restore_menu(self, _):
         """___switch restore menu mode___"""
@@ -12889,12 +12195,12 @@ def sw_activate(swgs):
         if self.get_active():
             swgs.cfg["auto_hide_top_header"] = "on"
             environ["SW_AUTO_HIDE_TOP_HEADER"] = "1"
-            top_headerbar_revealer.set_reveal_child(False)
+            swgs.top_headerbar_revealer.set_reveal_child(False)
 
         if not self.get_active():
             swgs.cfg["auto_hide_top_header"] = "off"
             environ["SW_AUTO_HIDE_TOP_HEADER"] = "0"
-            top_headerbar_revealer.set_reveal_child(True)
+            swgs.top_headerbar_revealer.set_reveal_child(True)
 
     def on_switch_auto_hide_bottom_header(self, _):
         """___switch auto hide headers mode___"""
@@ -12902,12 +12208,12 @@ def sw_activate(swgs):
         if self.get_active():
             swgs.cfg["auto_hide_bottom_header"] = "on"
             environ["SW_AUTO_HIDE_BOTTOM_HEADER"] = "1"
-            bottom_headerbar_revealer.set_reveal_child(False)
+            swgs.bottom_headerbar_revealer.set_reveal_child(False)
 
         if not self.get_active():
             swgs.cfg["auto_hide_bottom_header"] = "off"
             environ["SW_AUTO_HIDE_BOTTOM_HEADER"] = "0"
-            bottom_headerbar_revealer.set_reveal_child(True)
+            swgs.bottom_headerbar_revealer.set_reveal_child(True)
 
     def on_switch_tray():
         """___enable or disable tray at startup___"""
@@ -12933,9 +12239,9 @@ def sw_activate(swgs):
         if self.get_name() == "about_update":
             t = Thread(target=check_sw_update)
             t.start()
-            GLib.timeout_add(100, progress_on_thread, progress_main, t, None)
+            GLib.timeout_add(100, progress_on_thread, swgs.progress_main, t, None)
         else:
-            stack_sidebar.set_visible_child(frame_stack)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_stack)
             grid = swgs.stack_about.get_child_by_name(self.get_name())
             swgs.btn_back_about.unparent()
             swgs.label_back_about.set_label(about_dict[self.get_name()])
@@ -12945,13 +12251,13 @@ def sw_activate(swgs):
     def cb_btn_back_about(_):
         """___back to main about submenu page___"""
 
-        stack_sidebar.set_visible_child(frame_about)
+        swgs.stack_sidebar.set_visible_child(swgs.frame_about)
 
     def on_about():
         """___show_about_menu___"""
 
         if swgs.root_window.is_visible():
-            if scrolled_about.get_child() is None:
+            if swgs.scrolled_about.get_child() is None:
                 add_about()
 
             str_sw_version = check_sw_version()
@@ -12960,19 +12266,19 @@ def sw_activate(swgs):
             )
             swgs.about_version.set_label(str_sw_version)
 
-            if not sidebar_revealer.get_reveal_child():
+            if not swgs.sidebar_revealer.get_reveal_child():
                 on_sidebar()
 
-            if stack_sidebar.get_visible_child() == frame_about:
-                btn_back_main.set_visible(False)
-                stack_sidebar.set_visible_child(frame_main)
+            if swgs.stack_sidebar.get_visible_child() == swgs.frame_about:
+                swgs.btn_back_main.set_visible(False)
+                swgs.stack_sidebar.set_visible_child(swgs.frame_main)
             else:
-                btn_back_main.set_visible(True)
-                stack_sidebar.set_visible_child(frame_about)
+                swgs.btn_back_main.set_visible(True)
+                swgs.stack_sidebar.set_visible_child(swgs.frame_about)
 
             update_color_scheme()
         else:
-            about_window = AboutDialog(swgs.root_window)
+            about_window = SwAboutDialog(swgs.root_window)
             about_window.present()
 
     def cb_btn_news(self):
@@ -13008,9 +12314,9 @@ def sw_activate(swgs):
             ):
                 self.set_uri(self.get_name())
             else:
-                clipboard.set(str(self.get_name()))
+                swgs.clipboard.set(str(self.get_name()))
                 text_message = msg.msg_dict["copied_to_clipboard"]
-                return overlay_info(main_overlay, None, text_message, None, None, 3)
+                return overlay_info(swgs.main_overlay, None, text_message, None, None, 3)
 
     def on_stop():
         """___terminate all wine process and stop progress___"""
@@ -13021,7 +12327,10 @@ def sw_activate(swgs):
             if "winedevice" in p.info["name"]
         ]
         for proc in winedevices:
-            psutil.Process(proc).kill()
+            try:
+                psutil.Process(proc).kill()
+            except (Exception, psutil.NoSuchProcess) as e:
+                print(e)
 
         webkits = [
             p.info["pid"]
@@ -13029,34 +12338,37 @@ def sw_activate(swgs):
             if "WebKitNetworkProcess" in p.info["name"]
         ]
         for proc in webkits:
-            psutil.Process(proc).kill()
+            try:
+                psutil.Process(proc).kill()
+            except (Exception, psutil.NoSuchProcess) as e:
+                print(e)
 
         timeout_list_clear(None)
 
-        progress_main.set_fraction(0)
-        progress_main.set_show_text(False)
-        progress_main.set_visible(False)
-        stack_progress_main.set_visible_child(stack_panel)
-        spinner.stop()
+        swgs.progress_main.set_fraction(0)
+        swgs.progress_main.set_show_text(False)
+        swgs.progress_main.set_visible(False)
+        swgs.stack_progress_main.set_visible_child(swgs.stack_panel)
+        swgs.spinner.stop()
         environ["FRAGMENT_NUM"] = str(getenv("FRAGMENT_INDEX"))
 
-        overlay_info(main_overlay, None, msg.msg_dict["termination"], None, None, 3)
+        overlay_info(swgs.main_overlay, None, msg.msg_dict["termination"], None, None, 3)
         Popen(f"{sw_start} --kill", shell=True)
 
     def cb_btn_popover_colors(_):
         """___popup cloor scheme chooser menu___"""
 
-        popover_colors.popup()
+        swgs.popover_colors.popup()
 
     def cb_btn_popover_scale(_):
         """___popup icon scale button___"""
 
-        path = Path(entry_path.get_name())
+        path = Path(swgs.entry_path.get_name())
 
         if path == sw_shortcuts:
-            popover_scale_sc.popup()
+            swgs.popover_scale_sc.popup()
         else:
-            popover_scale.popup()
+            swgs.popover_scale.popup()
 
     def on_toggled_dark(self, pic):
         """___toggle color scheme___"""
@@ -13067,7 +12379,7 @@ def sw_activate(swgs):
         else:
             pic.remove_css_class("checked")
 
-        popover_colors.popdown()
+        swgs.popover_colors.popdown()
 
     def on_toggled_light(self, pic):
         """___toggle color scheme___"""
@@ -13078,7 +12390,7 @@ def sw_activate(swgs):
         else:
             pic.remove_css_class("checked")
 
-        popover_colors.popdown()
+        swgs.popover_colors.popdown()
 
     def on_toggled_custom(self, pic):
         """___toggle color scheme___"""
@@ -13091,7 +12403,7 @@ def sw_activate(swgs):
         else:
             pic.remove_css_class("checked")
 
-        popover_colors.popdown()
+        swgs.popover_colors.popdown()
 
     def on_change_color_scheme(colorscheme_type, css_path):
         """___set color scheme___"""
@@ -13099,7 +12411,7 @@ def sw_activate(swgs):
         swgs.colorscheme = colorscheme_type
         swgs.cfg["color_scheme"] = colorscheme_type
 
-        set_define_colors(progress_main)
+        set_define_colors(swgs.progress_main)
         set_sw_logo()
         if getenv("SW_WC_STYLE"):
             set_wc_style(str(getenv("SW_WC_STYLE")))
@@ -13128,16 +12440,18 @@ def sw_activate(swgs):
         else:
             update_grid_view_uri(parent_file.get_uri())
 
-    def cb_ctrl_enter_bookmarks(_, _x, _y, btn_remove):
+    def cb_ctrl_enter_bookmarks(self, x, y, btn_remove):
         """___cursor position signal handler___"""
+        _ = self, x, y
         btn_remove.set_visible(True)
 
     def cb_ctrl_leave_bookmarks(_, btn_remove):
         """___cursor position signal handler___"""
         btn_remove.set_visible(False)
 
-    def cb_ctrl_enter_media(_, _x, _y, btn_remove):
+    def cb_ctrl_enter_media(self, x, y, btn_remove):
         """___cursor position signal handler___"""
+        _ = self, x, y
         btn_remove.set_visible(True)
 
     def cb_ctrl_leave_media(_, btn_remove):
@@ -13154,61 +12468,61 @@ def sw_activate(swgs):
         flow = None
         scroll_value = 0
 
-        if main_stack.get_visible_child_name() == "install_launchers":
-            vscroll = scrolled_install_launchers.get_vadjustment()
+        if swgs.main_stack.get_visible_child_name() == "install_launchers":
+            vscroll = swgs.scrolled_install_launchers.get_vadjustment()
             scroll_value = vscroll.get_value()
             flow = swgs.launchers_flow
 
-        elif main_stack.get_visible_child_name() == "install_wine":
-            vscroll = scrolled_install_wine.get_vadjustment()
+        elif swgs.main_stack.get_visible_child_name() == "install_wine":
+            vscroll = swgs.scrolled_install_wine.get_vadjustment()
             scroll_value = vscroll.get_value()
             flow = swgs.wine_flow
 
-        elif main_stack.get_visible_child_name() == "gog_data":
-            vscroll = scrolled_gog_data.get_vadjustment()
+        elif swgs.main_stack.get_visible_child_name() == "gog_data":
+            vscroll = swgs.scrolled_gog_data.get_vadjustment()
             scroll_value = vscroll.get_value()
             flow = swgs.gog_flow
 
-        elif main_stack.get_visible_child_name() == "epic_data":
-            vscroll = scrolled_epic_data.get_vadjustment()
+        elif swgs.main_stack.get_visible_child_name() == "epic_data":
+            vscroll = swgs.scrolled_epic_data.get_vadjustment()
             scroll_value = vscroll.get_value()
             flow = swgs.epic_flow
 
         swgs.flap_locked
 
         if swgs.root_window.get_width() < 960:
-            if not sidebar_revealer.get_reveal_child():
+            if not swgs.sidebar_revealer.get_reveal_child():
                 swgs.flap_locked = True
-                sidebar_revealer.set_reveal_child(True)
-                grid_sidebar_btn.get_first_child().grab_focus()
-                frame_main.add_css_class("darkened_2")
+                swgs.sidebar_revealer.set_reveal_child(True)
+                swgs.grid_sidebar_btn.get_first_child().grab_focus()
+                swgs.frame_main.add_css_class("darkened_2")
             else:
                 if flow:
                     pos_widget = flow.get_child_at_pos(200, scroll_value)
                     if pos_widget:
                         flow.select_child(pos_widget)
                         pos_widget.grab_focus()
-                sidebar_revealer.set_reveal_child(False)
-                frame_main.remove_css_class("darkened_2")
+                swgs.sidebar_revealer.set_reveal_child(False)
+                swgs.frame_main.remove_css_class("darkened_2")
         else:
-            frame_main.remove_css_class("darkened_2")
+            swgs.frame_main.remove_css_class("darkened_2")
             if swgs.flap_locked:
                 swgs.flap_locked = False
             else:
                 swgs.flap_locked = True
 
-            if sidebar_revealer.get_reveal_child():
+            if swgs.sidebar_revealer.get_reveal_child():
                 if flow:
                     pos_widget = flow.get_child_at_pos(200, scroll_value)
                     if pos_widget:
                         flow.select_child(pos_widget)
                         pos_widget.grab_focus()
-                sidebar_revealer.set_reveal_child(False)
+                swgs.sidebar_revealer.set_reveal_child(False)
             else:
-                sidebar_revealer.set_reveal_child(True)
-                grid_sidebar_btn.get_first_child().grab_focus()
-                if stack_sidebar.get_visible_child() != frame_main:
-                    btn_back_main.set_visible(True)
+                swgs.sidebar_revealer.set_reveal_child(True)
+                swgs.grid_sidebar_btn.get_first_child().grab_focus()
+                if swgs.stack_sidebar.get_visible_child() != swgs.frame_main:
+                    swgs.btn_back_main.set_visible(True)
 
     def cb_btn_drive(_):
         """___show or hide mounted volumes___"""
@@ -13228,47 +12542,47 @@ def sw_activate(swgs):
     def on_bookmarks():
         """___show or hide bookmarks list___"""
 
-        if scrolled_bookmarks.get_child() is None:
+        if swgs.scrolled_bookmarks.get_child() is None:
             add_bookmarks_menu()
 
-        if not sidebar_revealer.get_reveal_child():
-            sidebar_revealer.set_reveal_child(True)
+        if not swgs.sidebar_revealer.get_reveal_child():
+            swgs.sidebar_revealer.set_reveal_child(True)
             update_bookmarks()
-            stack_sidebar.set_visible_child(frame_bookmarks)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_bookmarks)
             update_color_scheme()
-            btn_back_main.set_visible(True)
+            swgs.btn_back_main.set_visible(True)
 
-        elif stack_sidebar.get_visible_child() == frame_bookmarks:
+        elif swgs.stack_sidebar.get_visible_child() == swgs.frame_bookmarks:
             # on_back_main()
-            btn_back_main.set_visible(False)
-            stack_sidebar.set_visible_child(frame_main)
+            swgs.btn_back_main.set_visible(False)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_main)
         else:
             update_bookmarks()
-            btn_back_main.set_visible(True)
-            stack_sidebar.set_visible_child(frame_bookmarks)
+            swgs.btn_back_main.set_visible(True)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_bookmarks)
             update_color_scheme()
 
     def on_playlist():
         """___show or hide media playlist___"""
 
-        if scrolled_playlist.get_child() is None:
+        if swgs.scrolled_playlist.get_child() is None:
             add_playlist_menu()
 
-        if not sidebar_revealer.get_reveal_child():
-            sidebar_revealer.set_reveal_child(True)
+        if not swgs.sidebar_revealer.get_reveal_child():
+            swgs.sidebar_revealer.set_reveal_child(True)
             update_playlist()
-            btn_back_main.set_visible(True)
-            stack_sidebar.set_visible_child(frame_playlist)
+            swgs.btn_back_main.set_visible(True)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_playlist)
             update_color_scheme()
 
-        elif stack_sidebar.get_visible_child() == frame_playlist:
+        elif swgs.stack_sidebar.get_visible_child() == swgs.frame_playlist:
             # on_back_main()
-            btn_back_main.set_visible(False)
-            stack_sidebar.set_visible_child(frame_main)
+            swgs.btn_back_main.set_visible(False)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_main)
         else:
             update_playlist()
-            btn_back_main.set_visible(True)
-            stack_sidebar.set_visible_child(frame_playlist)
+            swgs.btn_back_main.set_visible(True)
+            swgs.stack_sidebar.set_visible_child(swgs.frame_playlist)
             update_color_scheme()
 
     def cb_btn_overlay(self):
@@ -13280,9 +12594,10 @@ def sw_activate(swgs):
         if self.get_name() == "btn_prev":
             return cb_btn_prev(self)
 
-    def cb_ctrl_scroll_view(self, _x, y, data):
+    def cb_ctrl_scroll_view(self, x, y, data):
         """___mouse scroll event to scroll gridview___"""
 
+        _ = x
         if self.get_unit() == Gdk.ScrollUnit.WHEEL:
             data.append(y)
             if y == -1.0:
@@ -13308,8 +12623,8 @@ def sw_activate(swgs):
     def on_next():
         """___show next view page___"""
 
-        # main_stack.set_transition_type(Gtk.StackTransitionType.ROTATE_LEFT)
-        w_name = str(main_stack.get_visible_child().get_name())
+        # swgs.main_stack.set_transition_type(Gtk.StackTransitionType.ROTATE_LEFT)
+        w_name = str(swgs.main_stack.get_visible_child().get_name())
 
         if w_name not in next_vw:
             w_name = "shortcuts"
@@ -13344,8 +12659,8 @@ def sw_activate(swgs):
     def on_prev():
         """___show previous view page___"""
 
-        # main_stack.set_transition_type(Gtk.StackTransitionType.ROTATE_RIGHT)
-        w_name = str(main_stack.get_visible_child().get_name())
+        # swgs.main_stack.set_transition_type(Gtk.StackTransitionType.ROTATE_RIGHT)
+        w_name = str(swgs.main_stack.get_visible_child().get_name())
 
         if w_name not in prev_vw:
             w_name = "shortcuts"
@@ -13387,41 +12702,41 @@ def sw_activate(swgs):
             sw_logo = sw_logo_custom
 
         logo = sw_gui_icons.joinpath(f"{sw_logo}")
-        image_sidebar_logo.set_file(Gio.File.new_for_path(f"{logo}"))
-        image_sidebar_logo.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
-        image_sidebar_logo.queue_draw()
+        swgs.image_sidebar_logo.set_file(Gio.File.new_for_path(f"{logo}"))
+        swgs.image_sidebar_logo.set_content_fit(Gtk.ContentFit.SCALE_DOWN)
+        swgs.image_sidebar_logo.queue_draw()
 
     def set_wc_position():
         """___set position for window control buttons___"""
 
         if swgs.cfg.get("window_control_button_position") == "left":
-            top_headerbar_end_box.remove(wc_close)
-            top_headerbar_end_box.remove(wc_minimize)
-            top_headerbar_end_box.remove(wc_maximize)
-            top_headerbar_end_box.remove(btn_header_menu)
-            top_headerbar_start_box.remove(btn_back_main)
+            swgs.top_headerbar_end_box.remove(swgs.wc_close)
+            swgs.top_headerbar_end_box.remove(swgs.wc_minimize)
+            swgs.top_headerbar_end_box.remove(swgs.wc_maximize)
+            swgs.top_headerbar_end_box.remove(swgs.btn_header_menu)
+            swgs.top_headerbar_start_box.remove(swgs.btn_back_main)
 
-            image_back.set_from_file(IconPath.icon_next)
-            top_headerbar_end_box.append(btn_back_main)
-            top_headerbar_start_box.append(wc_close)
-            top_headerbar_start_box.append(wc_minimize)
-            top_headerbar_start_box.append(wc_maximize)
-            top_headerbar_start_box.append(btn_header_menu)
-            btn_header_menu.set_margin_start(8)
+            swgs.image_back.set_from_file(IconPath.icon_next)
+            swgs.top_headerbar_end_box.append(swgs.btn_back_main)
+            swgs.top_headerbar_start_box.append(swgs.wc_close)
+            swgs.top_headerbar_start_box.append(swgs.wc_minimize)
+            swgs.top_headerbar_start_box.append(swgs.wc_maximize)
+            swgs.top_headerbar_start_box.append(swgs.btn_header_menu)
+            swgs.btn_header_menu.set_margin_start(8)
         else:
-            top_headerbar_start_box.remove(wc_close)
-            top_headerbar_start_box.remove(wc_minimize)
-            top_headerbar_start_box.remove(wc_maximize)
-            top_headerbar_start_box.remove(btn_header_menu)
-            top_headerbar_end_box.remove(btn_back_main)
+            swgs.top_headerbar_start_box.remove(swgs.wc_close)
+            swgs.top_headerbar_start_box.remove(swgs.wc_minimize)
+            swgs.top_headerbar_start_box.remove(swgs.wc_maximize)
+            swgs.top_headerbar_start_box.remove(swgs.btn_header_menu)
+            swgs.top_headerbar_end_box.remove(swgs.btn_back_main)
 
-            image_back.set_from_file(IconPath.icon_back)
-            top_headerbar_start_box.append(btn_back_main)
-            top_headerbar_end_box.append(btn_header_menu)
-            top_headerbar_end_box.append(wc_maximize)
-            top_headerbar_end_box.append(wc_minimize)
-            top_headerbar_end_box.append(wc_close)
-            btn_header_menu.set_margin_end(8)
+            swgs.image_back.set_from_file(IconPath.icon_back)
+            swgs.top_headerbar_start_box.append(swgs.btn_back_main)
+            swgs.top_headerbar_end_box.append(swgs.btn_header_menu)
+            swgs.top_headerbar_end_box.append(swgs.wc_maximize)
+            swgs.top_headerbar_end_box.append(swgs.wc_minimize)
+            swgs.top_headerbar_end_box.append(swgs.wc_close)
+            swgs.btn_header_menu.set_margin_end(8)
 
     def set_wc_style(wc_style):
         """___set style for window control buttons___"""
@@ -13429,29 +12744,29 @@ def sw_activate(swgs):
         environ["SW_WC_STYLE"] = wc_style
 
         if swgs.cfg.get("window_control_button_position") == "left":
-            first_btn = top_headerbar_start_box.get_first_child()
+            first_btn = swgs.top_headerbar_start_box.get_first_child()
 
-            if first_btn and first_btn.get_next_sibling() == wc_minimize:
+            if first_btn and first_btn.get_next_sibling() == swgs.wc_minimize:
                 if wc_style == "breeze" or wc_style == "adwaita":
-                    top_headerbar_start_box.reorder_child_after(wc_minimize, wc_maximize)
+                    swgs.top_headerbar_start_box.reorder_child_after(swgs.wc_minimize, swgs.wc_maximize)
 
-            elif first_btn and first_btn.get_next_sibling() == wc_maximize:
+            elif first_btn and first_btn.get_next_sibling() == swgs.wc_maximize:
                 if wc_style != "breeze" and wc_style != "adwaita":
-                    top_headerbar_start_box.reorder_child_after(wc_maximize, wc_minimize)
+                    swgs.top_headerbar_start_box.reorder_child_after(swgs.wc_maximize, swgs.wc_minimize)
         else:
-            first_btn = top_headerbar_end_box.get_first_child()
+            first_btn = swgs.top_headerbar_end_box.get_first_child()
 
-            if first_btn and first_btn.get_next_sibling() == wc_maximize:
+            if first_btn and first_btn.get_next_sibling() == swgs.wc_maximize:
                 if wc_style == "breeze" or wc_style == "adwaita":
-                    top_headerbar_end_box.reorder_child_after(wc_maximize, wc_minimize)
+                    swgs.top_headerbar_end_box.reorder_child_after(swgs.wc_maximize, swgs.wc_minimize)
 
-            elif first_btn and first_btn.get_next_sibling() == wc_minimize:
+            elif first_btn and first_btn.get_next_sibling() == swgs.wc_minimize:
                 if wc_style != "breeze" and wc_style != "adwaita":
-                    top_headerbar_end_box.reorder_child_after(wc_minimize, wc_maximize)
+                    swgs.top_headerbar_end_box.reorder_child_after(swgs.wc_minimize, swgs.wc_maximize)
 
         if (swgs.colorscheme == "light"
                 or getenv("SW_CUSTOM_WC_COLOR_SCHEME") == "light"):
-            if scrolled_global_settings.get_child():
+            if swgs.scrolled_global_settings.get_child():
                 swgs.image_br_close.set_from_paintable(
                     swgs.paintable_icon_br_close_light
                 )
@@ -13461,7 +12776,7 @@ def sw_activate(swgs):
                 swgs.image_adw_max.set_from_paintable(swgs.paintable_icon_max_light)
                 swgs.image_adw_min.set_from_paintable(swgs.paintable_icon_min_light)
         else:
-            if scrolled_global_settings.get_child():
+            if swgs.scrolled_global_settings.get_child():
                 swgs.image_br_close.set_from_paintable(swgs.paintable_icon_br_close)
                 swgs.image_br_max.set_from_paintable(swgs.paintable_icon_br_max)
                 swgs.image_br_min.set_from_paintable(swgs.paintable_icon_br_min)
@@ -13470,68 +12785,68 @@ def sw_activate(swgs):
                 swgs.image_adw_min.set_from_paintable(swgs.paintable_icon_min)
 
         if wc_style == "breeze":
-            wc_close.remove_css_class("wc_color")
-            wc_minimize.remove_css_class("wc_color")
-            wc_maximize.remove_css_class("wc_color")
-            wc_close.remove_css_class("wc_mac")
-            wc_minimize.remove_css_class("wc_mac")
-            wc_maximize.remove_css_class("wc_mac")
-            wc_close.set_child(image_wc_close)
-            wc_minimize.set_child(image_wc_min)
-            wc_maximize.set_child(image_wc_max)
+            swgs.wc_close.remove_css_class("wc_color")
+            swgs.wc_minimize.remove_css_class("wc_color")
+            swgs.wc_maximize.remove_css_class("wc_color")
+            swgs.wc_close.remove_css_class("wc_mac")
+            swgs.wc_minimize.remove_css_class("wc_mac")
+            swgs.wc_maximize.remove_css_class("wc_mac")
+            swgs.wc_close.set_child(swgs.image_wc_close)
+            swgs.wc_minimize.set_child(swgs.image_wc_min)
+            swgs.wc_maximize.set_child(swgs.image_wc_max)
 
             if (swgs.colorscheme == "light"
                     or getenv("SW_CUSTOM_WC_COLOR_SCHEME") == "light"):
-                image_wc_close.set_from_paintable(paintable_wc_br_close_light)
-                image_wc_min.set_from_paintable(paintable_wc_br_min_light)
-                image_wc_max.set_from_paintable(paintable_wc_br_max_light)
+                swgs.image_wc_close.set_from_paintable(swgs.paintable_wc_br_close_light)
+                swgs.image_wc_min.set_from_paintable(swgs.paintable_wc_br_min_light)
+                swgs.image_wc_max.set_from_paintable(swgs.paintable_wc_br_max_light)
             else:
-                image_wc_close.set_from_paintable(paintable_wc_br_close)
-                image_wc_min.set_from_paintable(paintable_wc_br_min)
-                image_wc_max.set_from_paintable(paintable_wc_br_max)
+                swgs.image_wc_close.set_from_paintable(swgs.paintable_wc_br_close)
+                swgs.image_wc_min.set_from_paintable(swgs.paintable_wc_br_min)
+                swgs.image_wc_max.set_from_paintable(swgs.paintable_wc_br_max)
 
         elif wc_style == "adwaita":
-            wc_close.remove_css_class("wc_color")
-            wc_minimize.remove_css_class("wc_color")
-            wc_maximize.remove_css_class("wc_color")
-            wc_close.remove_css_class("wc_mac")
-            wc_minimize.remove_css_class("wc_mac")
-            wc_maximize.remove_css_class("wc_mac")
-            wc_close.set_child(image_wc_close)
-            wc_minimize.set_child(image_wc_min)
-            wc_maximize.set_child(image_wc_max)
+            swgs.wc_close.remove_css_class("wc_color")
+            swgs.wc_minimize.remove_css_class("wc_color")
+            swgs.wc_maximize.remove_css_class("wc_color")
+            swgs.wc_close.remove_css_class("wc_mac")
+            swgs.wc_minimize.remove_css_class("wc_mac")
+            swgs.wc_maximize.remove_css_class("wc_mac")
+            swgs.wc_close.set_child(swgs.image_wc_close)
+            swgs.wc_minimize.set_child(swgs.image_wc_min)
+            swgs.wc_maximize.set_child(swgs.image_wc_max)
 
             if (swgs.colorscheme == "light"
                     or getenv("SW_CUSTOM_WC_COLOR_SCHEME") == "light"):
-                image_wc_close.set_from_paintable(paintable_wc_close_light)
-                image_wc_min.set_from_paintable(paintable_wc_min_light)
-                image_wc_max.set_from_paintable(paintable_wc_max_light)
+                swgs.image_wc_close.set_from_paintable(swgs.paintable_wc_close_light)
+                swgs.image_wc_min.set_from_paintable(swgs.paintable_wc_min_light)
+                swgs.image_wc_max.set_from_paintable(swgs.paintable_wc_max_light)
             else:
-                image_wc_close.set_from_paintable(paintable_wc_close)
-                image_wc_min.set_from_paintable(paintable_wc_min)
-                image_wc_max.set_from_paintable(paintable_wc_max)
+                swgs.image_wc_close.set_from_paintable(swgs.paintable_wc_close)
+                swgs.image_wc_min.set_from_paintable(swgs.paintable_wc_min)
+                swgs.image_wc_max.set_from_paintable(swgs.paintable_wc_max)
 
         elif wc_style == "macos":
-            wc_close.remove_css_class("wc_color")
-            wc_minimize.remove_css_class("wc_color")
-            wc_maximize.remove_css_class("wc_color")
-            wc_close.set_child(None)
-            wc_minimize.set_child(None)
-            wc_maximize.set_child(None)
-            wc_close.add_css_class("wc_mac")
-            wc_minimize.add_css_class("wc_mac")
-            wc_maximize.add_css_class("wc_mac")
+            swgs.wc_close.remove_css_class("wc_color")
+            swgs.wc_minimize.remove_css_class("wc_color")
+            swgs.wc_maximize.remove_css_class("wc_color")
+            swgs.wc_close.set_child(None)
+            swgs.wc_minimize.set_child(None)
+            swgs.wc_maximize.set_child(None)
+            swgs.wc_close.add_css_class("wc_mac")
+            swgs.wc_minimize.add_css_class("wc_mac")
+            swgs.wc_maximize.add_css_class("wc_mac")
 
         else:
-            wc_close.remove_css_class("wc_mac")
-            wc_minimize.remove_css_class("wc_mac")
-            wc_maximize.remove_css_class("wc_mac")
-            wc_close.set_child(None)
-            wc_minimize.set_child(None)
-            wc_maximize.set_child(None)
-            wc_close.add_css_class("wc_color")
-            wc_minimize.add_css_class("wc_color")
-            wc_maximize.add_css_class("wc_color")
+            swgs.wc_close.remove_css_class("wc_mac")
+            swgs.wc_minimize.remove_css_class("wc_mac")
+            swgs.wc_maximize.remove_css_class("wc_mac")
+            swgs.wc_close.set_child(None)
+            swgs.wc_minimize.set_child(None)
+            swgs.wc_maximize.set_child(None)
+            swgs.wc_close.add_css_class("wc_color")
+            swgs.wc_minimize.add_css_class("wc_color")
+            swgs.wc_maximize.add_css_class("wc_color")
 
     def check_parent_state():
         """___check_parent_window_state___"""
@@ -13557,44 +12872,36 @@ def sw_activate(swgs):
             if Path(swgs.current_dir).exists():
                 on_files(swgs.current_dir)
             else:
-                swgs.default_dir = (
-                    swgs.cfg.get("default_dir")
-                    if swgs.cfg.get("default_dir")
-                    else Path.home()
-                )
+                swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
                 on_files(swgs.default_dir)
         else:
-            swgs.default_dir = (
-                swgs.cfg.get("default_dir")
-                if swgs.cfg.get("default_dir")
-                else Path.home()
-            )
+            swgs.default_dir = swgs.cfg.get("default_dir", Path.home())
             on_files(swgs.default_dir)
 
         if swgs.cfg.get("view_mode") == "column":
-            if scrolled_left_files.get_child().get_name() != "left_column_view":
+            if swgs.scrolled_left_files.get_child().get_name() != "left_column_view":
                 add_column_view()
             else:
-                scrolled_left_files.set_child(left_grid_view)
+                swgs.scrolled_left_files.set_child(swgs.left_grid_view)
 
         if swgs.cfg.get("control_panel") == "hide":
-            sidebar_revealer.set_reveal_child(False)
+            swgs.sidebar_revealer.set_reveal_child(False)
 
         elif swgs.cfg.get("control_panel") == "show":
-            sidebar_revealer.set_reveal_child(True)
+            swgs.sidebar_revealer.set_reveal_child(True)
 
         if swgs.cfg.get("wc_style") is not None:
             environ["SW_WC_STYLE"] = swgs.cfg.get("wc_style")
             # style = swgs.cfg.get('wc_style')
 
         if swgs.cfg.get("color_scheme") == "dark":
-            btn_dark.set_active(True)
+            swgs.btn_dark.set_active(True)
 
         if swgs.cfg.get("color_scheme") == "light":
-            btn_light.set_active(True)
+            swgs.btn_light.set_active(True)
 
         if swgs.cfg.get("color_scheme") == "custom":
-            btn_custom.set_active(True)
+            swgs.btn_custom.set_active(True)
 
         if swgs.cfg.get("wc_color_scheme") == "light":
             environ["SW_CUSTOM_WC_COLOR_SCHEME"] = "light"
@@ -13610,26 +12917,26 @@ def sw_activate(swgs):
         if swgs.cfg.get("icons") == "custom":
             sys_icons = get_sys_icons()
             environ["SW_ICON_THEME"] = "custom"
-            gtk_settings.props.gtk_icon_theme_name = f"{sys_icons}"
-            print(f"{tc.VIOLET}SYSTEM_ICONS: {tc.BLUE}{sys_icons}{tc.END}")
+            swgs.gtk_settings.props.gtk_icon_theme_name = f"{sys_icons}"
+            print(f"{tc.VIOLET2}SYSTEM_ICONS: {tc.GREEN}{sys_icons}{tc.END}")
         else:
             environ["SW_ICON_THEME"] = "builtin"
-            gtk_settings.props.gtk_icon_theme_name = f"SWSuru++-{icon_color}"
-            print(f"{tc.VIOLET}BUILTIN_ICONS: {tc.BLUE}SWSuru++-{icon_color}{tc.END}")
+            swgs.gtk_settings.props.gtk_icon_theme_name = f"SWSuru++-{icon_color}"
+            print(f"{tc.VIOLET2}BUILTIN_ICONS: {tc.GREEN}SWSuru++-{icon_color}{tc.END}")
 
         if swgs.cfg.get("auto_hide_top_header") == "on":
             environ["SW_AUTO_HIDE_TOP_HEADER"] = "1"
-            top_headerbar_revealer.set_reveal_child(False)
+            swgs.top_headerbar_revealer.set_reveal_child(False)
         else:
             environ["SW_AUTO_HIDE_TOP_HEADER"] = "0"
-            top_headerbar_revealer.set_reveal_child(True)
+            swgs.top_headerbar_revealer.set_reveal_child(True)
 
         if swgs.cfg.get("auto_hide_bottom_header") == "on":
             environ["SW_AUTO_HIDE_BOTTOM_HEADER"] = "1"
-            bottom_headerbar_revealer.set_reveal_child(False)
+            swgs.bottom_headerbar_revealer.set_reveal_child(False)
         else:
             environ["SW_AUTO_HIDE_BOTTOM_HEADER"] = "0"
-            bottom_headerbar_revealer.set_reveal_child(True)
+            swgs.bottom_headerbar_revealer.set_reveal_child(True)
 
         if swgs.cfg.get("terminal_handle_position"):
             environ["TERMINAL_HANDLE_POSITION"] = str(
@@ -13637,10 +12944,10 @@ def sw_activate(swgs):
             )
 
         # "WenQuanYi Micro Hei 12" #"Sans 12"
-        gtk_settings.props.gtk_font_name = "Sans 11"
-        gtk_settings.props.gtk_application_prefer_dark_theme = True
-        gtk_settings.props.gtk_theme_name = "Sw-dark"
-        gtk_settings.props.gtk_cursor_theme_name = "Adwaita"
+        swgs.gtk_settings.props.gtk_font_name = "Sans 11"
+        swgs.gtk_settings.props.gtk_application_prefer_dark_theme = True
+        swgs.gtk_settings.props.gtk_theme_name = "Sw-dark"
+        swgs.gtk_settings.props.gtk_cursor_theme_name = "Adwaita"
 
     def on_write_parent_state(_):
         """___write parent window state in config___"""
@@ -13658,23 +12965,23 @@ def sw_activate(swgs):
 
         if Path(get_parent_file().get_path()) == sw_shortcuts:
             swgs.cfg["current_dir"] = get_parent_file().get_path()
-            if main_stack.get_visible_child_name() == "startapp_page":
+            if swgs.main_stack.get_visible_child_name() == "startapp_page":
                 swgs.cfg["view_widget"] = vw_dict["startapp_page"]
             else:
                 swgs.cfg["view_widget"] = vw_dict["shortcuts"]
         else:
             swgs.cfg["current_dir"] = get_parent_file().get_path()
-            if main_stack.get_visible_child_name() == "startapp_page":
+            if swgs.main_stack.get_visible_child_name() == "startapp_page":
                 swgs.cfg["view_widget"] = vw_dict["startapp_page"]
             else:
                 swgs.cfg["view_widget"] = vw_dict["files"]
 
-        if scrolled_left_files.get_child().get_name() == "left_column_view":
+        if swgs.scrolled_left_files.get_child().get_name() == "left_column_view":
             swgs.cfg["view_mode"] = "column"
         else:
             swgs.cfg["view_mode"] = "grid"
 
-        if not sidebar_revealer.get_reveal_child():
+        if not swgs.sidebar_revealer.get_reveal_child():
             swgs.cfg["control_panel"] = "hide"
         else:
             swgs.cfg["control_panel"] = "show"
@@ -13690,8 +12997,8 @@ def sw_activate(swgs):
         else:
             swgs.cfg["opengl_bg"] = "False"
 
-        swgs.cfg["icon_size"] = round(btn_scale_icons.get_value())
-        swgs.cfg["shortcut_size"] = round(btn_scale_shortcuts.get_value())
+        swgs.cfg["icon_size"] = round(swgs.btn_scale_icons.get_value())
+        swgs.cfg["shortcut_size"] = round(swgs.btn_scale_shortcuts.get_value())
         swgs.cfg["sound"] = "off"
 
         if getenv("SW_ICON_THEME"):
@@ -13762,6 +13069,7 @@ def sw_activate(swgs):
                     paned_store = get_list_store()
                     if paned_store is not None:
                         dir_list = get_dir_list()
+
                         for n, x in enumerate(paned_store):
                             if x is not None:
                                 if str(x.get_path()) == str(event_file):
@@ -13776,10 +13084,6 @@ def sw_activate(swgs):
                                         update_grid_view(event_path)
                                     else:
                                         update_grid_view_uri(event_path)
-                    else:
-                        pass
-                else:
-                    pass
             else:
                 if event_path is not None:
                     swgs.f_mon_event.clear()
@@ -13787,10 +13091,9 @@ def sw_activate(swgs):
                         update_grid_view(event_path)
                     else:
                         update_grid_view_uri(event_path)
-                else:
-                    pass
 
-            if scrolled_gvol.get_child() is not None:
+            if (swgs.terminal_stack.get_visible_child() == swgs.scrolled_gvol
+                    and swgs.scrolled_gvol.get_child() is not None):
                 update_gvolume()
 
             swgs.f_mon_event.clear()
@@ -13800,27 +13103,27 @@ def sw_activate(swgs):
     def check_reveal_flap():
         """___Сhecking the size and position status of sidebar widgets___"""
 
-        if main_stack.get_visible_child() == files_view_grid:
-            btn_gmount.set_visible(True)
-            btn_bookmarks.set_visible(True)
-            btn_playlist.set_visible(True)
-            btn_popover_scale.set_visible(True)
+        if swgs.main_stack.get_visible_child() == swgs.files_view_grid:
+            swgs.btn_gmount.set_visible(True)
+            swgs.btn_bookmarks.set_visible(True)
+            swgs.btn_playlist.set_visible(True)
+            swgs.btn_popover_scale.set_visible(True)
 
-            if Path(entry_path.get_name()) == sw_shortcuts:
-                btn_icon_position.set_visible(True)
+            if Path(swgs.entry_path.get_name()) == sw_shortcuts:
+                swgs.btn_icon_position.set_visible(True)
             else:
-                btn_icon_position.set_visible(False)
+                swgs.btn_icon_position.set_visible(False)
 
-            if terminal_revealer.get_reveal_child() and scrolled_gvol.get_visible():
+            if swgs.terminal_revealer.get_reveal_child() and swgs.scrolled_gvol.get_visible():
                 environ["TERMINAL_HANDLE_POSITION"] = str(
-                    files_view_grid.get_position()
+                    swgs.files_view_grid.get_position()
                 )
         else:
-            btn_gmount.set_visible(False)
-            btn_bookmarks.set_visible(False)
-            btn_playlist.set_visible(False)
-            btn_popover_scale.set_visible(False)
-            btn_icon_position.set_visible(False)
+            swgs.btn_gmount.set_visible(False)
+            swgs.btn_bookmarks.set_visible(False)
+            swgs.btn_playlist.set_visible(False)
+            swgs.btn_popover_scale.set_visible(False)
+            swgs.btn_icon_position.set_visible(False)
 
         swgs.width = swgs.root_window.get_width()
         swgs.height = swgs.root_window.get_height()
@@ -13837,46 +13140,46 @@ def sw_activate(swgs):
                 volume = 0.0
             if volume >= 1.0:
                 volume = 1.0
-            if media_file.get_playing() and volume != media_file.get_volume():
-                media_file.set_volume(volume)
+            if swgs.media_controls.get_playing() and volume != swgs.media_controls.get_volume():
+                swgs.media_controls.set_volume(volume)
                 print(f"{tc.GREEN}SW_MEDIA_VOLUME:{tc.END}", volume)
         return True
 
     def get_sidebar_position(_, widget, allocation):
         """___get overlay child position___"""
 
-        sidebar_scale_width = 320 * xft_dpi
+        sidebar_scale_width = 320 * swgs.xft_dpi
         relative_parent_width = swgs.root_window.get_width() * 0.2
 
         if relative_parent_width > sidebar_scale_width:
             if relative_parent_width < 380:
                 sidebar_width = relative_parent_width
-                stack_sidebar.set_size_request(relative_parent_width, -1)
+                swgs.stack_sidebar.set_size_request(relative_parent_width, -1)
             else:
                 sidebar_width = 380
-                stack_sidebar.set_size_request(380, -1)
+                swgs.stack_sidebar.set_size_request(380, -1)
         else:
             sidebar_width = sidebar_scale_width
-            stack_sidebar.set_size_request(sidebar_scale_width, -1)
+            swgs.stack_sidebar.set_size_request(sidebar_scale_width, -1)
 
         if allocation.width <= 960:
-            frame_main.add_css_class("darkened_2")
+            swgs.frame_main.add_css_class("darkened_2")
             if not swgs.flap_locked:
                 widget.set_reveal_child(False)
-            empty_box.set_size_request(0, -1)
-            empty_box.set_visible(False)
+            swgs.empty_box.set_size_request(0, -1)
+            swgs.empty_box.set_visible(False)
 
         elif allocation.width > 960:
-            frame_main.remove_css_class("darkened_2")
+            swgs.frame_main.remove_css_class("darkened_2")
             if not swgs.flap_locked:
                 widget.set_reveal_child(True)
-            if sidebar_revealer.get_reveal_child():
+            if swgs.sidebar_revealer.get_reveal_child():
                 swgs.flap_locked = False
-                empty_box.set_size_request(sidebar_width, -1)
-                empty_box.set_visible(True)
+                swgs.empty_box.set_size_request(sidebar_width, -1)
+                swgs.empty_box.set_visible(True)
             else:
-                empty_box.set_size_request(0, -1)
-                empty_box.set_visible(False)
+                swgs.empty_box.set_size_request(0, -1)
+                swgs.empty_box.set_visible(False)
 
     def on_parent_close(_):
         """___window_close___"""
@@ -13902,7 +13205,7 @@ def sw_activate(swgs):
         if swgs.root_window.is_fullscreen():
             swgs.root_window.unfullscreen()
         else:
-            swgs.root_window.fullscreen_on_monitor(monitor)
+            swgs.root_window.fullscreen_on_monitor(swgs.monitor)
 
     def on_show_hotkeys():
         """___show hotkeys settings window___"""
@@ -14157,7 +13460,7 @@ def sw_activate(swgs):
         swgs.grid_files_info.attach(swgs.box_file_info, 0, 2, 1, 1)
         swgs.grid_files_info.attach(swgs.box_file_execute, 0, 3, 1, 1)
 
-        scrolled_files_info.set_child(swgs.grid_files_info)
+        swgs.scrolled_files_info.set_child(swgs.grid_files_info)
 
     def add_about():
         """___build about menu widgets___"""
@@ -14546,8 +13849,8 @@ def sw_activate(swgs):
 
         grid_about_donation.attach(pref_group_about_donation, 0, 1, 1, 1)
 
-        scrolled_about.set_child(grid_about)
-        scrolled_stack.set_child(swgs.stack_about)
+        swgs.scrolled_about.set_child(grid_about)
+        swgs.scrolled_stack.set_child(swgs.stack_about)
 
     def add_launch_settings_view():
         """___build launch settings view page___"""
@@ -14966,23 +14269,21 @@ def sw_activate(swgs):
                 "child-activated", on_launch_flow_activated, switch_ls
             )
 
-        scrolled_launch_settings.set_child(swgs.launch_settings)
-
-        return set_settings_widget(
-            stack_settings,
+        swgs.scrolled_launch_settings.set_child(swgs.launch_settings)
+        set_settings_widget(
+            swgs.stack_settings,
             vw_dict["launch_settings"],
             swgs.pref_group_title,
         )
 
-    def update_gog_flow(db=None, dt=None, user_info=None):
+    def update_gog_flow(user_data=[]):
         """___update gog flowbox widgets___"""
 
-        if not db:
-            db = read_json_data(sw_gog_db)
-        if not dt:
-            dt = read_json_data(sw_gog_dt)
-        if not user_info:
-            user_info = read_json_data(sw_gog_user)
+        db = {}
+        dt = {}
+        user_info = {}
+        if user_data:
+            db, dt, user_info = user_data
 
         username = user_info.get("username")
         if username:
@@ -14996,7 +14297,7 @@ def sw_activate(swgs):
         delay = 0
         for idx, data in sorted(db.items(), key=sort):
             count += 1
-            delay += 32
+            delay += 33
             product = dt.get(idx)
             game_name, cover, info, gog_desc, requirements, size, url = (
                 get_gog_game_info(idx, data, product)
@@ -15174,9 +14475,10 @@ def sw_activate(swgs):
                 gog_child = Gtk.FlowBoxChild(css_name="sw_flowboxchild")
                 gog_child.set_name(idx)
                 gog_child.set_child(grid_ig)
+
                 GLib.timeout_add(delay, swgs.gog_flow.append, gog_child)
 
-    def add_gog_data_view():
+    def add_gog_data_view(show=True):
         """___build gog library data view___"""
 
         swgs.pref_group_gog_title = Gtk.Label(
@@ -15280,19 +14582,18 @@ def sw_activate(swgs):
         swgs.pref_group_gog_flow.append(swgs.pref_group_gog_filter)
         swgs.pref_group_gog_flow.append(swgs.gog_flow)
 
-        scrolled_gog_data.set_child(swgs.pref_group_gog_flow)
+        swgs.scrolled_gog_data.set_child(swgs.pref_group_gog_flow)
 
-        return set_settings_widget(
-            main_stack,
-            vw_dict["gog_data"],
-            None,
-        )
+        if show:
+            set_settings_widget(swgs.main_stack, vw_dict["gog_data"], None)
 
-    def update_epic_flow():
+    def update_epic_flow(user_data=[]):
         """___update epic games flowbox widgets___"""
 
-        auth_info = read_json_data(sw_epic_auth)
-        db = read_json_data(sw_epic_items)
+        auth_info = {}
+        db = {}
+        if user_data:
+            auth_info, db = user_data
 
         username = auth_info.get("displayName")
         if username:
@@ -15306,7 +14607,7 @@ def sw_activate(swgs):
         delay = 0
         for idx, data in sorted(db.items(), key=sort):
             count += 1
-            delay += 32
+            delay += 33
             game_name, _, _, cover, info, epic_desc, requirements = (
                 get_epic_game_info(idx, data)
             )
@@ -15484,9 +14785,10 @@ def sw_activate(swgs):
                 epic_child = Gtk.FlowBoxChild(css_name="sw_flowboxchild")
                 epic_child.set_name(idx)
                 epic_child.set_child(grid_ie)
+
                 GLib.timeout_add(delay, swgs.epic_flow.append, epic_child)
 
-    def add_epic_data_view():
+    def add_epic_data_view(show=True):
         """___build epic games library data view___"""
 
         swgs.pref_group_epic_title = Gtk.Label(
@@ -15589,13 +14891,10 @@ def sw_activate(swgs):
         swgs.pref_group_epic_flow.append(swgs.pref_group_epic_filter)
         swgs.pref_group_epic_flow.append(swgs.epic_flow)
 
-        scrolled_epic_data.set_child(swgs.pref_group_epic_flow)
+        swgs.scrolled_epic_data.set_child(swgs.pref_group_epic_flow)
 
-        return set_settings_widget(
-            main_stack,
-            vw_dict["epic_data"],
-            None,
-        )
+        if show:
+            set_settings_widget(swgs.main_stack, vw_dict["epic_data"], None)
 
     def add_install_launchers_view():
         """___build install launchers view page___"""
@@ -15775,13 +15074,8 @@ def sw_activate(swgs):
                 launchers_child.set_child(grid_il)
                 swgs.launchers_flow.append(launchers_child)
 
-        scrolled_install_launchers.set_child(swgs.pref_group_launchers_flow)
-
-        return set_settings_widget(
-            main_stack,
-            vw_dict["install_launchers"],
-            None,
-        )
+        swgs.scrolled_install_launchers.set_child(swgs.pref_group_launchers_flow)
+        set_settings_widget(swgs.main_stack, vw_dict["install_launchers"], None)
 
     def add_wine_view():
         """___build wine list view page___"""
@@ -16012,8 +15306,8 @@ def sw_activate(swgs):
             wine_child.set_child(grid_iw)
             swgs.wine_flow.append(wine_child)
 
-        scrolled_install_wine.set_child(swgs.pref_group_wine_flow)
-        return set_settings_widget(main_stack, vw_dict["install_wine"], None)
+        swgs.scrolled_install_wine.set_child(swgs.pref_group_wine_flow)
+        set_settings_widget(swgs.main_stack, vw_dict["install_wine"], None)
 
     def add_mangohud_settings_view():
         """___build mangohud settings view page___"""
@@ -16213,10 +15507,10 @@ def sw_activate(swgs):
             swgs.colors_flow_mh.append(colors_flow_mh_child)
 
         swgs.mangohud_settings.append(swgs.colors_pref_mh)
-        scrolled_mangohud_settings.set_child(swgs.mangohud_settings)
+        swgs.scrolled_mangohud_settings.set_child(swgs.mangohud_settings)
 
-        return set_settings_widget(
-            stack_settings,
+        set_settings_widget(
+            swgs.stack_settings,
             vw_dict["mangohud_settings"],
             swgs.pref_group_mh_title,
         )
@@ -16341,7 +15635,7 @@ def sw_activate(swgs):
                 "child-activated", on_vk_flow_activated, btn_switch_vk
             )
 
-        scrolled_vkbasalt_settings.set_child(swgs.vkbasalt_settings)
+        swgs.scrolled_vkbasalt_settings.set_child(swgs.vkbasalt_settings)
 
         app_name = get_out()
         app_conf = sw_app_config.joinpath(f"{app_name}")
@@ -16349,9 +15643,10 @@ def sw_activate(swgs):
         swgs.vk_adjustment.set_value(
             float(app_dict["export SW_USE_VKBASALT_CAS"][1:-1]) * 100
         )
-
-        return set_settings_widget(
-            stack_settings, vw_dict["vkbasalt_settings"], swgs.pref_group_vk_title
+        set_settings_widget(
+            swgs.stack_settings,
+            vw_dict["vkbasalt_settings"],
+            swgs.pref_group_vk_title
         )
 
     def add_global_settings_view():
@@ -16648,6 +15943,8 @@ def sw_activate(swgs):
         swgs.row_auto_hide_bottom = Gtk.FlowBoxChild(css_name="sw_action_row")
         swgs.row_auto_hide_bottom.set_child(swgs.box_auto_hide_bottom)
 
+        #### default directory
+
         swgs.title_def_dir = Gtk.Label(
             css_name="sw_label_title",
             label=str_title_def_dir,
@@ -16694,6 +15991,59 @@ def sw_activate(swgs):
         )
         swgs.row_def_dir.append(swgs.entry_def_dir)
         swgs.row_def_dir.append(swgs.btn_def_dir)
+
+        #### default games directory
+
+        swgs.title_def_game_dir = Gtk.Label(
+            css_name="sw_label_title",
+            label=str_title_def_game_dir,
+            xalign=0,
+            margin_start=4,
+        )
+        swgs.subtitle_def_game_dir = Gtk.Label(
+            css_name="sw_label_info",
+            label=str_subtitle_def_game_dir,
+            xalign=0,
+            margin_start=4,
+            ellipsize=Pango.EllipsizeMode.END,
+            hexpand=True,
+        )
+        swgs.grid_def_game_dir_labels = Gtk.Grid(css_name="sw_grid", row_spacing=4)
+        swgs.grid_def_game_dir_labels.set_hexpand(True)
+        swgs.grid_def_game_dir_labels.attach(swgs.title_def_game_dir, 0, 0, 1, 1)
+        swgs.grid_def_game_dir_labels.attach(swgs.subtitle_def_game_dir, 0, 1, 1, 1)
+
+        swgs.entry_def_game_dir = Gtk.Entry(css_name="sw_entry")
+        swgs.entry_def_game_dir.set_hexpand(True)
+        swgs.entry_def_game_dir.set_icon_from_icon_name(
+            Gtk.EntryIconPosition.SECONDARY, "edit"
+        )
+        swgs.entry_def_game_dir.set_icon_sensitive(Gtk.EntryIconPosition.SECONDARY, True)
+        swgs.entry_def_game_dir.set_icon_activatable(Gtk.EntryIconPosition.SECONDARY, True)
+        swgs.entry_def_game_dir.set_icon_tooltip_markup(
+            Gtk.EntryIconPosition.SECONDARY, msg.tt_dict["save"]
+        )
+        swgs.entry_def_game_dir.connect("icon-press", cb_entry_def_game_dir)
+
+        swgs.image_def_game_dir = Gtk.Image(css_name="sw_image")
+        swgs.image_def_game_dir.set_from_file(IconPath.icon_folder)
+
+        swgs.btn_def_game_dir = Gtk.Button(css_name="sw_button", margin_end=4)
+        swgs.btn_def_game_dir.set_valign(Gtk.Align.CENTER)
+        swgs.btn_def_game_dir.set_halign(Gtk.Align.END)
+        swgs.btn_def_game_dir.set_tooltip_markup(msg.tt_dict["directory"])
+        swgs.btn_def_game_dir.set_child(swgs.image_def_game_dir)
+        swgs.btn_def_game_dir.connect("clicked", cb_btn_def_game_dir)
+
+        swgs.row_def_game_dir = Gtk.Box(
+            css_name="sw_action_row",
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=4
+        )
+        swgs.row_def_game_dir.append(swgs.entry_def_game_dir)
+        swgs.row_def_game_dir.append(swgs.btn_def_game_dir)
+
+        ####
 
         swgs.title_render = Gtk.Label(
             css_name="sw_label_title",
@@ -16882,6 +16232,8 @@ def sw_activate(swgs):
         )
         swgs.group_fm.append(swgs.grid_def_dir_labels)
         swgs.group_fm.append(swgs.row_def_dir)
+        # swgs.group_fm.append(swgs.grid_def_game_dir_labels)
+        # swgs.group_fm.append(swgs.row_def_game_dir)
 
         swgs.group_render = Gtk.Box(
             css_name="sw_preferencesgroup",
@@ -17403,10 +16755,10 @@ def sw_activate(swgs):
         swgs.global_box.append(swgs.group_render)
         swgs.global_box.append(swgs.colors_theme)
 
-        scrolled_global_settings.set_child(swgs.global_box)
+        swgs.scrolled_global_settings.set_child(swgs.global_box)
 
         activate_global_settings()
-        return set_settings_widget(main_stack, vw_dict["global_settings"], None)
+        set_settings_widget(swgs.main_stack, vw_dict["global_settings"], None)
 
     def add_winetricks_view():
         """___build winetricks view page___"""
@@ -17649,7 +17001,7 @@ def sw_activate(swgs):
         swgs.pref_group_winetricks.append(swgs.box_tabs)
         swgs.pref_group_winetricks.append(swgs.stack_tabs)
 
-        scrolled_winetricks.set_child(swgs.pref_group_winetricks)
+        swgs.scrolled_winetricks.set_child(swgs.pref_group_winetricks)
 
     def add_column_view():
         """___build files_column_view___"""
@@ -17738,7 +17090,7 @@ def sw_activate(swgs):
         swgs.title_created = swgs.title_user.get_next_sibling()
         swgs.title_created.add_css_class("title")
 
-        scrolled_left_files.set_child(swgs.column_view)
+        swgs.scrolled_left_files.set_child(swgs.column_view)
 
     def add_gvol_view():
         """___build gio volumes view___"""
@@ -17835,7 +17187,7 @@ def sw_activate(swgs):
         swgs.gvolume_monitor.connect("drive-connected", cb_volume_ops)
         swgs.gvolume_monitor.connect("drive-disconnected", cb_volume_ops)
 
-        scrolled_gvol.set_child(column_gvol_view)
+        swgs.scrolled_gvol.set_child(column_gvol_view)
 
     def add_bookmarks_menu():
         """___build bookmarks menu___"""
@@ -17858,7 +17210,7 @@ def sw_activate(swgs):
         list_view_bookmarks.set_model(bookmarks_model)
         list_view_bookmarks.connect("activate", cb_bookmark_activate)
 
-        scrolled_bookmarks.set_child(list_view_bookmarks)
+        swgs.scrolled_bookmarks.set_child(list_view_bookmarks)
 
     def add_playlist_menu():
         """___build media playlist menu___"""
@@ -17881,7 +17233,7 @@ def sw_activate(swgs):
         list_view_playlist.set_model(playlist_model)
         list_view_playlist.connect("activate", cb_playlist_activate)
 
-        scrolled_playlist.set_child(list_view_playlist)
+        swgs.scrolled_playlist.set_child(list_view_playlist)
 
     def add_virtual_keyboard(input_widget):
         if SwVirtualKeyboard:
@@ -17895,7 +17247,7 @@ def sw_activate(swgs):
                 visible=False,
                 input_widget=input_widget,
             )
-            main_overlay.add_overlay(swgs.virtual_keyboard)
+            swgs.main_overlay.add_overlay(swgs.virtual_keyboard)
 
     def get_define_colors():
         """___Get current define colors from css provider___"""
@@ -17926,7 +17278,7 @@ def sw_activate(swgs):
 
         if "--direct" in argv:
             if "--fullscreen" in argv:
-                swgs.root_window.fullscreen_on_monitor(monitor)
+                swgs.root_window.fullscreen_on_monitor(swgs.monitor)
                 swgs.root_window.present()
 
             if len(argv) == 2:
@@ -17967,7 +17319,6 @@ def sw_activate(swgs):
         gdk_texture.save_to_png(str(sw_home.joinpath(f"sw_{fmt_time}.png")))
         print(f"{tc.GREEN}Take screenshot done...{tc.END}")
 
-
     ####___DBus___.
     try:
         swgs.connection.register_object(
@@ -17979,6 +17330,7 @@ def sw_activate(swgs):
         )
     except GLib.GError as e:
         print("DBus:", e.message)
+        pass
 
     # swgs.connection.signal_subscribe(
     #     None,  # sender
@@ -18006,35 +17358,27 @@ def sw_activate(swgs):
     # )
 
     ####___Build_main_menu___.
-    try:
-        monitor = swgs.default_display.get_monitors()[0]
-    except (Exception,):
-        mon_width = 1280
-        mon_height = 720
-        print(f"{tc.RED}MONITOR_SIZE: not found, set {mon_width}x{mon_height}{tc.END}")
-    else:
-        mon_width = monitor.get_geometry().width
-        mon_height = monitor.get_geometry().height
-        env_dict["SW_HUD_SIZE"] = f"{int(mon_height / 55)}"
-        print(f"{tc.VIOLET}MONITOR_SIZE: {tc.YELLOW}{mon_width}x{mon_height}{tc.END}")
 
-    clipboard = swgs.default_display.get_clipboard()
-    swgs.css_provider = Gtk.CssProvider()
-    gtk_settings = Gtk.Settings.get_for_display(swgs.default_display)
-    gtk_dpi = gtk_settings.props.gtk_xft_dpi
+    width = swgs.monitor.get_geometry().width
+    height = swgs.monitor.get_geometry().height
+    width_mm = swgs.monitor.get_width_mm()
+    height_mm = swgs.monitor.get_height_mm()
+    scale = swgs.monitor.get_scale_factor()
 
-    if gtk_settings.props.gtk_xft_dpi:
-        xft_dpi = (gtk_dpi / 1024) / 96
-        if xft_dpi < 1.0:
-            xft_dpi = 1.0
-    else:
-        xft_dpi = 1.0
+    real_width_px = width * scale
+    real_height_px = height * scale
 
-    print(f"{tc.VIOLET}XFT_DPI: {tc.YELLOW}{xft_dpi} {gtk_dpi}{tc.END}")
+    pixels_diagonal = (real_width_px**2 + real_height_px**2)**0.5
+    mm_diagonal = (width_mm**2 + height_mm**2)**0.5
 
-    icon_theme = Gtk.IconTheme.get_for_display(swgs.default_display)
-    icon_theme.add_resource_path(f"{sw_icons}")
-    icon_theme.add_search_path(f"{sw_icons}")
+    inches_diagonal = mm_diagonal / 25.4
+    diagonal_dpi = int(pixels_diagonal / inches_diagonal)
+
+    environ["SW_DPI_MODE"] = f"{diagonal_dpi}"
+    print(f"{tc.VIOLET2}SW_DPI_MODE: {tc.YELLOW}{diagonal_dpi}{tc.END}")
+    print(f"{tc.VIOLET2}MONITOR_SIZE: {tc.YELLOW}{swgs.mon_width}x{swgs.mon_height}{tc.END}")
+    print(f"{tc.VIOLET2}XFT_DPI: {tc.YELLOW}{swgs.xft_dpi} {swgs.gtk_dpi}{tc.END}")
+    env_dict["SW_HUD_SIZE"] = f"{swgs.hud_size}"
 
     ####___Parent_window___.
 
@@ -18049,33 +17393,33 @@ def sw_activate(swgs):
 
     ####___Headerbars___.
 
-    entry_search = Gtk.SearchEntry(
+    swgs.entry_search = Gtk.SearchEntry(
         css_name="sw_entry",
         placeholder_text="search...",
         valign=Gtk.Align.CENTER,
         hexpand=True,
         search_delay=500,
     )
-    entry_search.connect("search-changed", cb_entry_search_changed)
-    entry_search.connect("stop-search", cb_entry_search_stop)
+    swgs.entry_search.connect("search-changed", cb_entry_search_changed)
+    swgs.entry_search.connect("stop-search", cb_entry_search_stop)
 
-    entry_web = Gtk.Entry(
+    swgs.entry_web = Gtk.Entry(
         css_name="sw_entry",
         placeholder_text="Url...",
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    entry_web.set_sensitive(False)
+    swgs.entry_web.set_sensitive(False)
     # entry_web.connect('activate', cb_entry_web_activate)
 
-    entry_path = Gtk.Entry(
+    swgs.entry_path = Gtk.Entry(
         name=str(swgs.default_dir),
         css_name="sw_entry",
         text=str(swgs.default_dir),
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    entry_path.connect("activate", cb_entry_path_activate)
+    swgs.entry_path.connect("activate", cb_entry_path_activate)
 
     image_search = Gtk.Image(css_name="sw_image")
     image_search.set_from_file(IconPath.icon_search)
@@ -18089,110 +17433,110 @@ def sw_activate(swgs):
     image_back_path = Gtk.Image(css_name="sw_image")
     image_back_path.set_from_file(IconPath.icon_folder)
 
-    btn_search = Gtk.Button(css_name="sw_button_header", name="btn_search")
-    btn_search.set_valign(Gtk.Align.CENTER)
-    btn_search.set_tooltip_markup(msg.tt_dict["search"])
-    btn_search.set_child(image_search)
-    btn_search.connect("clicked", cb_btn_search)
+    swgs.btn_search = Gtk.Button(css_name="sw_button_header", name="btn_search")
+    swgs.btn_search.set_valign(Gtk.Align.CENTER)
+    swgs.btn_search.set_tooltip_markup(msg.tt_dict["search"])
+    swgs.btn_search.set_child(image_search)
+    swgs.btn_search.connect("clicked", cb_btn_search)
 
-    btn_web = Gtk.Button(css_name="sw_button_header", name="btn_path")
-    btn_web.set_valign(Gtk.Align.CENTER)
-    btn_web.set_tooltip_markup(msg.tt_dict["web"])
-    btn_web.set_child(image_web)
-    btn_web.set_sensitive(False)
+    swgs.btn_web = Gtk.Button(css_name="sw_button_header", name="btn_path")
+    swgs.btn_web.set_valign(Gtk.Align.CENTER)
+    swgs.btn_web.set_tooltip_markup(msg.tt_dict["web"])
+    swgs.btn_web.set_child(image_web)
+    swgs.btn_web.set_sensitive(False)
 
-    btn_path = Gtk.Button(css_name="sw_button_header", name="btn_path")
-    btn_path.set_valign(Gtk.Align.CENTER)
-    btn_path.set_tooltip_markup(msg.tt_dict["path"])
-    btn_path.set_child(image_path)
-    btn_path.connect("clicked", cb_btn_path)
+    swgs.btn_path = Gtk.Button(css_name="sw_button_header", name="btn_path")
+    swgs.btn_path.set_valign(Gtk.Align.CENTER)
+    swgs.btn_path.set_tooltip_markup(msg.tt_dict["path"])
+    swgs.btn_path.set_child(image_path)
+    swgs.btn_path.connect("clicked", cb_btn_path)
 
-    btn_back_path = Gtk.Button(css_name="sw_button_header", name="btn_back_path")
-    btn_back_path.set_valign(Gtk.Align.CENTER)
-    btn_back_path.set_child(image_back_path)
-    btn_back_path.connect("clicked", cb_btn_back_path)
+    swgs.btn_back_path = Gtk.Button(css_name="sw_button_header", name="btn_back_path")
+    swgs.btn_back_path.set_valign(Gtk.Align.CENTER)
+    swgs.btn_back_path.set_child(image_back_path)
+    swgs.btn_back_path.connect("clicked", cb_btn_back_path)
 
-    box_side = Gtk.Box(
+    swgs.box_side = Gtk.Box(
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    box_side.append(btn_back_path)
-    box_side.append(entry_path)
+    swgs.box_side.append(swgs.btn_back_path)
+    swgs.box_side.append(swgs.entry_path)
 
     ctrl_scroll_path = Gtk.EventControllerScroll()
     ctrl_scroll_path.set_flags(Gtk.EventControllerScrollFlags.VERTICAL)
     ctrl_scroll_path.connect("scroll", cb_ctrl_scroll_path)
 
-    box_scrolled = Gtk.Box(
+    swgs.box_scrolled = Gtk.Box(
         # css_name="sw_entry",
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    hadjustment_path = Gtk.Adjustment()
+    swgs.hadjustment_path = Gtk.Adjustment()
 
     scrolled_path = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         valign=Gtk.Align.CENTER,
         hexpand=True,
-        min_content_width=mon_width * 0.25,
-        max_content_width=mon_width * 0.66,
+        min_content_width=swgs.mon_width * 0.25,
+        max_content_width=swgs.mon_width * 0.66,
         propagate_natural_width=True,
     )
     scrolled_path.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
-    scrolled_path.set_hadjustment(hadjustment_path)
-    scrolled_path.set_child(box_scrolled)
+    scrolled_path.set_hadjustment(swgs.hadjustment_path)
+    scrolled_path.set_child(swgs.box_scrolled)
     scrolled_path.add_controller(ctrl_scroll_path)
 
-    box_path = Gtk.Box(
+    swgs.box_path = Gtk.Box(
         css_name="sw_box",
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    box_path.append(btn_search)
-    box_path.append(scrolled_path)
+    swgs.box_path.append(swgs.btn_search)
+    swgs.box_path.append(scrolled_path)
 
-    box_search = Gtk.Box(
+    swgs.box_search = Gtk.Box(
         name="box_search",
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    box_search.append(btn_path)
-    box_search.append(entry_search)
+    swgs.box_search.append(swgs.btn_path)
+    swgs.box_search.append(swgs.entry_search)
 
-    box_web = Gtk.Box(
+    swgs.box_web = Gtk.Box(
         name="box_web",
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
         valign=Gtk.Align.CENTER,
         hexpand=True,
     )
-    box_web.append(btn_web)
-    box_web.append(entry_web)
+    swgs.box_web.append(swgs.btn_web)
+    swgs.box_web.append(swgs.entry_web)
 
-    stack_search_path = Gtk.Stack()
-    stack_search_path.set_hexpand(True)
-    stack_search_path.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-    stack_search_path.add_child(box_path)
-    stack_search_path.add_child(box_side)
-    stack_search_path.add_child(box_search)
-    stack_search_path.add_child(box_web)
-    stack_search_path.set_visible(False)
+    swgs.stack_search_path = Gtk.Stack()
+    swgs.stack_search_path.set_hexpand(True)
+    swgs.stack_search_path.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+    swgs.stack_search_path.add_child(swgs.box_path)
+    swgs.stack_search_path.add_child(swgs.box_side)
+    swgs.stack_search_path.add_child(swgs.box_search)
+    swgs.stack_search_path.add_child(swgs.box_web)
+    swgs.stack_search_path.set_visible(False)
 
     ####___Navigate_headerbar_buttons___.
 
     image_home = Gtk.Image(css_name="sw_image")
     image_home.set_from_file(IconPath.icon_home)
 
-    image_back = Gtk.Image(css_name="sw_image")
-    image_back.set_from_file(IconPath.icon_back)
+    swgs.image_back = Gtk.Image(css_name="sw_image")
+    swgs.image_back.set_from_file(IconPath.icon_back)
 
     image_more = Gtk.Image(css_name="sw_image")
     image_more.set_from_file(IconPath.icon_view_more)
@@ -18203,7 +17547,7 @@ def sw_activate(swgs):
     image_menu = Gtk.Image(css_name="sw_image")
     image_menu.set_from_file(IconPath.icon_menu)
 
-    btn_home = Gtk.Button(
+    swgs.btn_home = Gtk.Button(
         name="btn_home",
         css_name="sw_button_header",
         valign=Gtk.Align.CENTER,
@@ -18211,19 +17555,19 @@ def sw_activate(swgs):
         child=image_home,
         visible=False,
     )
-    btn_home.connect("clicked", cb_btn_home)
+    swgs.btn_home.connect("clicked", cb_btn_home)
 
-    btn_back_main = Gtk.Button(
+    swgs.btn_back_main = Gtk.Button(
         name="btn_back_main",
         css_name="sw_button_header",
         valign=Gtk.Align.CENTER,
         tooltip_markup=msg.tt_dict["back_main"],
-        child=image_back,
+        child=swgs.image_back,
         visible=False,
     )
-    btn_back_main.connect("clicked", cb_btn_back_main)
+    swgs.btn_back_main.connect("clicked", cb_btn_back_main)
 
-    btn_more = Gtk.Button(
+    swgs.btn_more = Gtk.Button(
         css_name="sw_button_header",
         name="view_more",
         valign=Gtk.Align.CENTER,
@@ -18231,28 +17575,28 @@ def sw_activate(swgs):
         child=image_more,
         visible=False,
     )
-    btn_more.connect("clicked", cb_btn_view_more)
+    swgs.btn_more.connect("clicked", cb_btn_view_more)
 
-    btn_header_menu = Gtk.Button(
+    swgs.btn_header_menu = Gtk.Button(
         css_name="sw_wc_menu",
         name="header_menu",
         valign=Gtk.Align.CENTER,
         tooltip_markup=msg.tt_dict["view_menu"],
         child=image_menu,
     )
-    add_context_menu(0, 32, btn_header_menu)
-    btn_header_menu.connect("clicked", cb_btn_view_header_menu)
+    add_context_menu(0, 32, swgs.btn_header_menu)
+    swgs.btn_header_menu.connect("clicked", cb_btn_view_header_menu)
 
-    btn_back_up = Gtk.Button(
+    swgs.btn_back_up = Gtk.Button(
         css_name="sw_button_header",
         valign=Gtk.Align.CENTER,
         tooltip_markup=msg.tt_dict["back_up"],
         child=image_up,
         visible=False,
     )
-    btn_back_up.connect("clicked", cb_btn_back_up)
+    swgs.btn_back_up.connect("clicked", cb_btn_back_up)
 
-    top_headerbar_start_box = Gtk.Box(
+    swgs.top_headerbar_start_box = Gtk.Box(
         css_name="sw_header_box",
         orientation=Gtk.Orientation.HORIZONTAL,
         valign=Gtk.Align.CENTER,
@@ -18262,7 +17606,7 @@ def sw_activate(swgs):
         margin_bottom=4,
         spacing=4,
     )
-    top_headerbar_end_box = Gtk.Box(
+    swgs.top_headerbar_end_box = Gtk.Box(
         css_name="sw_header_box",
         orientation=Gtk.Orientation.HORIZONTAL,
         hexpand=True,
@@ -18274,7 +17618,7 @@ def sw_activate(swgs):
         margin_end=8,
         spacing=4,
     )
-    top_headerbar_center_box = Gtk.Box(
+    swgs.top_headerbar_center_box = Gtk.Box(
         css_name="sw_header_box",
         orientation=Gtk.Orientation.HORIZONTAL,
         hexpand=True,
@@ -18286,112 +17630,112 @@ def sw_activate(swgs):
         margin_start=8,
         margin_end=8,
     )
-    top_headerbar_center_box.append(btn_home)
-    top_headerbar_center_box.append(stack_search_path)
-    top_headerbar_center_box.append(btn_more)
-    top_headerbar_center_box.append(btn_back_up)
+    swgs.top_headerbar_center_box.append(swgs.btn_home)
+    swgs.top_headerbar_center_box.append(swgs.stack_search_path)
+    swgs.top_headerbar_center_box.append(swgs.btn_more)
+    swgs.top_headerbar_center_box.append(swgs.btn_back_up)
 
-    image_wc_close = Gtk.Image(
+    swgs.image_wc_close = Gtk.Image(
         css_name="sw_image", pixel_size=22, hexpand=True, vexpand=True
     )
-    paintable_wc_close = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_close = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_close),
         24,
         1,
     )
-    paintable_wc_close_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_close_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_close_light),
         24,
         1,
     )
-    image_wc_min = Gtk.Image(
+    swgs.image_wc_min = Gtk.Image(
         css_name="sw_image", pixel_size=22, hexpand=True, vexpand=True
     )
-    paintable_wc_min = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_min = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_min),
         24,
         1,
     )
-    paintable_wc_min_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_min_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_min_light),
         24,
         1,
     )
-    image_wc_max = Gtk.Image(
+    swgs.image_wc_max = Gtk.Image(
         css_name="sw_image", pixel_size=22, hexpand=True, vexpand=True
     )
-    paintable_wc_max = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_max = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_max),
         24,
         1,
     )
-    paintable_wc_max_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_max_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_max_light),
         24,
         1,
     )
-    paintable_wc_br_close = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_close = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_close),
         24,
         1,
     )
-    paintable_wc_br_close_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_close_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_close_light),
         24,
         1,
     )
-    paintable_wc_br_min = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_min = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_min),
         24,
         1,
     )
-    paintable_wc_br_min_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_min_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_min_light),
         24,
         1,
     )
-    paintable_wc_br_max = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_max = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_max),
         24,
         1,
     )
-    paintable_wc_br_max_light = Gtk.IconPaintable.new_for_file(
+    swgs.paintable_wc_br_max_light = Gtk.IconPaintable.new_for_file(
         Gio.File.new_for_path(IconPath.icon_br_max_light),
         24,
         1,
     )
-    wc_close = Gtk.Button(css_name="sw_wc_close")
-    wc_close.set_child(image_wc_close)
-    wc_close.connect("clicked", on_parent_close)
+    swgs.wc_close = Gtk.Button(css_name="sw_wc_close")
+    swgs.wc_close.set_child(swgs.image_wc_close)
+    swgs.wc_close.connect("clicked", on_parent_close)
 
-    wc_minimize = Gtk.Button(css_name="sw_wc_minimize")
-    wc_minimize.set_child(image_wc_min)
-    wc_minimize.connect("clicked", on_parent_minimize)
+    swgs.wc_minimize = Gtk.Button(css_name="sw_wc_minimize")
+    swgs.wc_minimize.set_child(swgs.image_wc_min)
+    swgs.wc_minimize.connect("clicked", on_parent_minimize)
 
-    wc_maximize = Gtk.Button(css_name="sw_wc_maximize")
-    wc_maximize.set_child(image_wc_max)
-    wc_maximize.connect("clicked", on_parent_maximize)
+    swgs.wc_maximize = Gtk.Button(css_name="sw_wc_maximize")
+    swgs.wc_maximize.set_child(swgs.image_wc_max)
+    swgs.wc_maximize.connect("clicked", on_parent_maximize)
 
     if swgs.cfg.get("window_control_button_position") == "left":
-        image_back.set_from_file(IconPath.icon_next)
-        top_headerbar_end_box.append(btn_back_main)
-        top_headerbar_start_box.append(wc_close)
-        top_headerbar_start_box.append(wc_minimize)
-        top_headerbar_start_box.append(wc_maximize)
-        top_headerbar_start_box.append(btn_header_menu)
-        btn_header_menu.set_margin_start(8)
+        swgs.image_back.set_from_file(IconPath.icon_next)
+        swgs.top_headerbar_end_box.append(swgs.btn_back_main)
+        swgs.top_headerbar_start_box.append(swgs.wc_close)
+        swgs.top_headerbar_start_box.append(swgs.wc_minimize)
+        swgs.top_headerbar_start_box.append(swgs.wc_maximize)
+        swgs.top_headerbar_start_box.append(swgs.btn_header_menu)
+        swgs.btn_header_menu.set_margin_start(8)
     else:
-        top_headerbar_start_box.append(btn_back_main)
-        top_headerbar_end_box.append(btn_header_menu)
-        top_headerbar_end_box.append(wc_maximize)
-        top_headerbar_end_box.append(wc_minimize)
-        top_headerbar_end_box.append(wc_close)
-        btn_header_menu.set_margin_end(8)
+        swgs.top_headerbar_start_box.append(swgs.btn_back_main)
+        swgs.top_headerbar_end_box.append(swgs.btn_header_menu)
+        swgs.top_headerbar_end_box.append(swgs.wc_maximize)
+        swgs.top_headerbar_end_box.append(swgs.wc_minimize)
+        swgs.top_headerbar_end_box.append(swgs.wc_close)
+        swgs.btn_header_menu.set_margin_end(8)
 
     top_headerbar = Gtk.HeaderBar(css_name="sw_header_top")
-    top_headerbar.set_title_widget(top_headerbar_center_box)
-    top_headerbar.pack_start(top_headerbar_start_box)
-    top_headerbar.pack_end(top_headerbar_end_box)
+    top_headerbar.set_title_widget(swgs.top_headerbar_center_box)
+    top_headerbar.pack_start(swgs.top_headerbar_start_box)
+    top_headerbar.pack_end(swgs.top_headerbar_end_box)
     top_headerbar.set_size_request(-1, 46)
     top_headerbar.set_show_title_buttons(False)
 
@@ -18404,78 +17748,65 @@ def sw_activate(swgs):
     image_hide = Gtk.Image(css_name="sw_image")
     image_hide.set_from_file(IconPath.icon_hide)
 
-    btn_sidebar = Gtk.Button(css_name="sw_button_header")
-    btn_sidebar.set_tooltip_markup(msg.tt_dict["sidebar"])
-    btn_sidebar.set_valign(Gtk.Align.CENTER)
-    btn_sidebar.set_child(image_hide)
-    btn_sidebar.connect("clicked", cb_btn_sidebar)
-    btn_sidebar.set_visible(False)
+    swgs.btn_sidebar = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_sidebar.set_tooltip_markup(msg.tt_dict["sidebar"])
+    swgs.btn_sidebar.set_valign(Gtk.Align.CENTER)
+    swgs.btn_sidebar.set_child(image_hide)
+    swgs.btn_sidebar.connect("clicked", cb_btn_sidebar)
+    swgs.btn_sidebar.set_visible(False)
 
     image_gmount = Gtk.Image(css_name="sw_image")
     image_gmount.set_from_file(IconPath.icon_eject)
 
-    btn_gmount = Gtk.Button(css_name="sw_button_header")
-    btn_gmount.set_tooltip_markup(msg.tt_dict["gmount"])
-    btn_gmount.set_valign(Gtk.Align.CENTER)
-    btn_gmount.set_child(image_gmount)
-    btn_gmount.connect("clicked", cb_btn_drive)
-    btn_gmount.set_visible(False)
+    swgs.btn_gmount = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_gmount.set_tooltip_markup(msg.tt_dict["gmount"])
+    swgs.btn_gmount.set_valign(Gtk.Align.CENTER)
+    swgs.btn_gmount.set_child(image_gmount)
+    swgs.btn_gmount.connect("clicked", cb_btn_drive)
+    swgs.btn_gmount.set_visible(False)
 
     image_bookmarks = Gtk.Image(css_name="sw_image")
     image_bookmarks.set_from_file(IconPath.icon_bookmarks)
 
-    btn_bookmarks = Gtk.Button(css_name="sw_button_header")
-    btn_bookmarks.set_tooltip_markup(msg.tt_dict["bookmarks"])
-    btn_bookmarks.set_valign(Gtk.Align.CENTER)
-    btn_bookmarks.set_child(image_bookmarks)
-    btn_bookmarks.connect("clicked", cb_btn_bookmarks)
-    btn_bookmarks.set_visible(False)
+    swgs.btn_bookmarks = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_bookmarks.set_tooltip_markup(msg.tt_dict["bookmarks"])
+    swgs.btn_bookmarks.set_valign(Gtk.Align.CENTER)
+    swgs.btn_bookmarks.set_child(image_bookmarks)
+    swgs.btn_bookmarks.connect("clicked", cb_btn_bookmarks)
+    swgs.btn_bookmarks.set_visible(False)
 
     image_playlist = Gtk.Image(css_name="sw_image")
     image_playlist.set_from_file(IconPath.icon_playlist)
 
-    btn_playlist = Gtk.Button(css_name="sw_button_header")
-    btn_playlist.set_tooltip_markup(msg.tt_dict["playlist"])
-    btn_playlist.set_valign(Gtk.Align.CENTER)
-    btn_playlist.set_child(image_playlist)
-    btn_playlist.connect("clicked", cb_btn_playlist)
-    btn_playlist.set_visible(False)
+    swgs.btn_playlist = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_playlist.set_tooltip_markup(msg.tt_dict["playlist"])
+    swgs.btn_playlist.set_valign(Gtk.Align.CENTER)
+    swgs.btn_playlist.set_child(image_playlist)
+    swgs.btn_playlist.connect("clicked", cb_btn_playlist)
+    swgs.btn_playlist.set_visible(False)
 
     ####___Bottom_headerbar stack panel___.
 
-    progress_main = SwProgressBar(
+    swgs.progress_main = SwProgressBar(
         css_name="sw_progressbar",
         valign=Gtk.Align.CENTER,
         halign=Gtk.Align.CENTER,
         hexpand=True,
         vexpand=True,
     )
-    progress_main.set_size_request(480, 20)
-    progress_main.set_visible(False)
+    swgs.progress_main.set_size_request(480, 20)
+    swgs.progress_main.set_visible(False)
 
-    spinner = Gtk.Spinner(css_name="sw_spinner")
+    swgs.spinner = Gtk.Spinner(css_name="sw_spinner")
 
-    progress_main_grid = Gtk.Grid(css_name="sw_grid")
-    progress_main_grid.attach(progress_main, 0, 0, 1, 1)
-    progress_main_grid.attach(spinner, 1, 0, 1, 1)
+    swgs.progress_main_grid = Gtk.Grid(css_name="sw_grid")
+    swgs.progress_main_grid.attach(swgs.progress_main, 0, 0, 1, 1)
+    swgs.progress_main_grid.attach(swgs.spinner, 1, 0, 1, 1)
 
-    image_media_info = Gtk.Image(css_name="sw_image")
-    image_media_info.set_from_file(IconPath.icon_info)
-    btn_media_info = Gtk.Button(
-        css_name="sw_button_header", child=image_media_info, valign=Gtk.Align.CENTER
-    )
-    btn_media_info.connect("clicked", cb_media_info)
+    swgs.media_controls = SwMediaControls()
+    swgs.media_controls.set_size_request(200, -1)
 
-    media_file = Gtk.MediaFile.new()
-    media_controls = Gtk.MediaControls(css_name="sw_media_controls", hexpand=True)
-    media_controls.set_media_stream(media_file)
-    media_controls.set_size_request(200, -1)
-
-    media_main_grid = Gtk.Grid(css_name="sw_media_controls")
-    media_main_grid.attach(btn_media_info, 0, 0, 1, 1)
-    media_main_grid.attach(media_controls, 1, 0, 1, 1)
-
-    stack_progress_main = Gtk.Stack(
+    swgs.stack_progress_main = Gtk.Stack(
         transition_duration=250,
         transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         valign=Gtk.Align.CENTER,
@@ -18484,7 +17815,7 @@ def sw_activate(swgs):
         margin_start=16,
         margin_end=16,
     )
-    stack_panel = Gtk.Stack(
+    swgs.stack_panel = Gtk.Stack(
         css_name="sw_stack",
         transition_duration=350,
         transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
@@ -18497,7 +17828,7 @@ def sw_activate(swgs):
             spacing=8,
             halign=Gtk.Align.CENTER,
         )
-        stack_panel.add_named(box, k)
+        swgs.stack_panel.add_named(box, k)
         for i in range(3):
             if i == 0:
                 image = Gtk.Image(css_name="sw_image")
@@ -18543,89 +17874,87 @@ def sw_activate(swgs):
                 btn_next.connect("clicked", cb_btn_overlay)
                 box.append(btn_next)
 
-    stack_progress_main.add_child(stack_panel)
-    stack_progress_main.add_child(progress_main_grid)
-    stack_progress_main.add_child(media_main_grid)
+    swgs.stack_progress_main.add_child(swgs.stack_panel)
+    swgs.stack_progress_main.add_child(swgs.progress_main_grid)
+    swgs.stack_progress_main.add_child(swgs.media_controls)
 
     scroll_data = list()
     ctrl_scroll_view = Gtk.EventControllerScroll()
     ctrl_scroll_view.set_flags(Gtk.EventControllerScrollFlags.VERTICAL)
     ctrl_scroll_view.connect("scroll", cb_ctrl_scroll_view, scroll_data)
 
-    stack_panel.add_controller(ctrl_scroll_view)
+    swgs.stack_panel.add_controller(ctrl_scroll_view)
 
     ####___bottom headerbar popovers___.
 
     scale_step = 12
+    ic_size = int(swgs.cfg.get("icon_size", 60))
+    sc_size = int(swgs.cfg.get("shortcut_size", 120))
 
-    btn_scale_icons = Gtk.SpinButton(css_name="sw_spinbutton")
-    btn_scale_icons.set_hexpand(True)
-    btn_scale_icons.set_halign(Gtk.Align.FILL)
-    btn_scale_icons.set_climb_rate(0)
-    btn_scale_icons.set_digits(0)
-    btn_scale_icons.set_increments(scale_step, 1)
-    btn_scale_icons.set_numeric(True)
-    btn_scale_icons.set_range(24, 216)
-    btn_scale_icons.set_snap_to_ticks(True)
-    btn_scale_icons.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
-    ic_size = int(swgs.cfg.get("icon_size")) if swgs.cfg.get("icon_size") else 60
-    btn_scale_icons.set_value(ic_size)
-    btn_scale_icons.connect("value-changed", on_set_px_size)
+    swgs.btn_scale_icons = Gtk.SpinButton(css_name="sw_spinbutton")
+    swgs.btn_scale_icons.set_hexpand(True)
+    swgs.btn_scale_icons.set_halign(Gtk.Align.FILL)
+    swgs.btn_scale_icons.set_climb_rate(0)
+    swgs.btn_scale_icons.set_digits(0)
+    swgs.btn_scale_icons.set_increments(scale_step, 1)
+    swgs.btn_scale_icons.set_numeric(True)
+    swgs.btn_scale_icons.set_range(24, 216)
+    swgs.btn_scale_icons.set_snap_to_ticks(True)
+    swgs.btn_scale_icons.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
+    swgs.btn_scale_icons.set_value(ic_size)
+    swgs.btn_scale_icons.connect("value-changed", on_set_px_size)
 
-    btn_scale_shortcuts = Gtk.SpinButton(css_name="sw_spinbutton")
-    btn_scale_shortcuts.set_hexpand(True)
-    btn_scale_shortcuts.set_halign(Gtk.Align.FILL)
-    btn_scale_shortcuts.set_climb_rate(0)
-    btn_scale_shortcuts.set_digits(0)
-    btn_scale_shortcuts.set_increments(scale_step, 1)
-    btn_scale_shortcuts.set_numeric(True)
-    btn_scale_shortcuts.set_range(96, 288)
-    btn_scale_shortcuts.set_snap_to_ticks(True)
-    btn_scale_shortcuts.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
-    sc_size = (
-        int(swgs.cfg.get("shortcut_size")) if swgs.cfg.get("shortcut_size") else 120
-    )
-    btn_scale_shortcuts.set_value(sc_size)
-    btn_scale_shortcuts.connect("value-changed", on_set_px_size)
+    swgs.btn_scale_shortcuts = Gtk.SpinButton(css_name="sw_spinbutton")
+    swgs.btn_scale_shortcuts.set_hexpand(True)
+    swgs.btn_scale_shortcuts.set_halign(Gtk.Align.FILL)
+    swgs.btn_scale_shortcuts.set_climb_rate(0)
+    swgs.btn_scale_shortcuts.set_digits(0)
+    swgs.btn_scale_shortcuts.set_increments(scale_step, 1)
+    swgs.btn_scale_shortcuts.set_numeric(True)
+    swgs.btn_scale_shortcuts.set_range(96, 288)
+    swgs.btn_scale_shortcuts.set_snap_to_ticks(True)
+    swgs.btn_scale_shortcuts.set_update_policy(Gtk.SpinButtonUpdatePolicy.IF_VALID)
+    swgs.btn_scale_shortcuts.set_value(sc_size)
+    swgs.btn_scale_shortcuts.connect("value-changed", on_set_px_size)
 
     menu_box = Gtk.Grid()
-    menu_box.set_size_request(mon_width * 0.1, mon_height * 0.01)
+    menu_box.set_size_request(swgs.mon_width * 0.1, swgs.mon_height * 0.01)
     menu_box.set_hexpand(True)
     menu_box.set_halign(Gtk.Align.FILL)
-    menu_box.attach(btn_scale_icons, 0, 0, 1, 1)
+    menu_box.attach(swgs.btn_scale_icons, 0, 0, 1, 1)
 
     menu_box_sc = Gtk.Grid()
-    menu_box_sc.set_size_request(mon_width * 0.1, mon_height * 0.01)
+    menu_box_sc.set_size_request(swgs.mon_width * 0.1, swgs.mon_height * 0.01)
     menu_box_sc.set_hexpand(True)
     menu_box_sc.set_halign(Gtk.Align.FILL)
-    menu_box_sc.attach(btn_scale_shortcuts, 0, 0, 1, 1)
+    menu_box_sc.attach(swgs.btn_scale_shortcuts, 0, 0, 1, 1)
 
     image_scale = Gtk.Image(css_name="sw_image")
     image_scale.set_from_file(IconPath.icon_scale)
 
-    btn_popover_scale = Gtk.Button(css_name="sw_button_header")
-    btn_popover_scale.set_tooltip_markup(msg.tt_dict["resize_icons"])
-    btn_popover_scale.set_valign(Gtk.Align.CENTER)
-    btn_popover_scale.set_child(image_scale)
-    btn_popover_scale.connect("clicked", cb_btn_popover_scale)
+    swgs.btn_popover_scale = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_popover_scale.set_tooltip_markup(msg.tt_dict["resize_icons"])
+    swgs.btn_popover_scale.set_valign(Gtk.Align.CENTER)
+    swgs.btn_popover_scale.set_child(image_scale)
+    swgs.btn_popover_scale.connect("clicked", cb_btn_popover_scale)
 
-    popover_scale = Gtk.Popover(css_name="sw_popover", position=Gtk.PositionType.LEFT)
-    popover_scale.remove_css_class("background")
-    popover_scale.add_css_class("sw_background")
-    popover_scale.set_child(menu_box)
-    popover_scale.set_autohide(True)
-    popover_scale.set_default_widget(btn_popover_scale)
-    popover_scale.set_parent(btn_popover_scale)
+    swgs.popover_scale = Gtk.Popover(css_name="sw_popover", position=Gtk.PositionType.LEFT)
+    swgs.popover_scale.remove_css_class("background")
+    swgs.popover_scale.add_css_class("sw_background")
+    swgs.popover_scale.set_child(menu_box)
+    swgs.popover_scale.set_autohide(True)
+    swgs.popover_scale.set_default_widget(swgs.btn_popover_scale)
+    swgs.popover_scale.set_parent(swgs.btn_popover_scale)
 
-    popover_scale_sc = Gtk.Popover(
+    swgs.popover_scale_sc = Gtk.Popover(
         css_name="sw_popover", position=Gtk.PositionType.LEFT
     )
-    popover_scale_sc.remove_css_class("background")
-    popover_scale_sc.add_css_class("sw_background")
-    popover_scale_sc.set_child(menu_box_sc)
-    popover_scale_sc.set_autohide(True)
-    popover_scale_sc.set_default_widget(btn_popover_scale)
-    popover_scale_sc.set_parent(btn_popover_scale)
+    swgs.popover_scale_sc.remove_css_class("background")
+    swgs.popover_scale_sc.add_css_class("sw_background")
+    swgs.popover_scale_sc.set_child(menu_box_sc)
+    swgs.popover_scale_sc.set_autohide(True)
+    swgs.popover_scale_sc.set_default_widget(swgs.btn_popover_scale)
+    swgs.popover_scale_sc.set_parent(swgs.btn_popover_scale)
 
     ####___popover_colors___.
 
@@ -18653,69 +17982,68 @@ def sw_activate(swgs):
         css_name="sw_check_custom",
         content_fit=Gtk.ContentFit.COVER,
     )
-    btn_dark = Gtk.CheckButton(
+    swgs.btn_dark = Gtk.CheckButton(
         css_name="sw_checkbutton",
         valign=Gtk.Align.CENTER,
         child=pic_dark,
     )
-    btn_light = Gtk.CheckButton(
+    swgs.btn_light = Gtk.CheckButton(
         label=theme_dict["light"],
         css_name="sw_checkbutton",
         valign=Gtk.Align.CENTER,
         child=pic_light,
     )
-    btn_custom = Gtk.CheckButton(
+    swgs.btn_custom = Gtk.CheckButton(
         label=theme_dict["custom"],
         css_name="sw_checkbutton",
         valign=Gtk.Align.CENTER,
         child=pic_custom,
     )
-    btn_dark.get_first_child().set_visible(False)
-    btn_light.get_first_child().set_visible(False)
-    btn_custom.get_first_child().set_visible(False)
-    btn_dark.set_group(btn_light)
-    btn_custom.set_group(btn_light)
+    swgs.btn_dark.get_first_child().set_visible(False)
+    swgs.btn_light.get_first_child().set_visible(False)
+    swgs.btn_custom.get_first_child().set_visible(False)
+    swgs.btn_dark.set_group(swgs.btn_light)
+    swgs.btn_custom.set_group(swgs.btn_light)
 
-    btn_dark.connect("toggled", on_toggled_dark, pic_dark)
-    btn_light.connect("toggled", on_toggled_light, pic_light)
-    btn_custom.connect("toggled", on_toggled_custom, pic_custom)
+    swgs.btn_dark.connect("toggled", on_toggled_dark, pic_dark)
+    swgs.btn_light.connect("toggled", on_toggled_light, pic_light)
+    swgs.btn_custom.connect("toggled", on_toggled_custom, pic_custom)
 
     colors_box = Gtk.Grid(css_name="sw_grid")
     colors_box.set_column_spacing(4)
-    colors_box.attach(btn_dark, 0, 0, 1, 1)
+    colors_box.attach(swgs.btn_dark, 0, 0, 1, 1)
     colors_box.attach(label_dark, 1, 0, 1, 1)
-    colors_box.attach(btn_light, 2, 0, 1, 1)
+    colors_box.attach(swgs.btn_light, 2, 0, 1, 1)
     colors_box.attach(label_light, 3, 0, 1, 1)
-    colors_box.attach(btn_custom, 4, 0, 1, 1)
+    colors_box.attach(swgs.btn_custom, 4, 0, 1, 1)
     colors_box.attach(label_custom, 5, 0, 1, 1)
 
     image_colors = Gtk.Image(css_name="sw_image")
     image_colors.set_from_file(IconPath.icon_colors)
 
-    btn_popover_colors = Gtk.Button(css_name="sw_button_header")
-    btn_popover_colors.set_tooltip_markup(msg.tt_dict["change_theme"])
-    btn_popover_colors.set_valign(Gtk.Align.CENTER)
-    btn_popover_colors.set_child(image_colors)
+    swgs.btn_popover_colors = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_popover_colors.set_tooltip_markup(msg.tt_dict["change_theme"])
+    swgs.btn_popover_colors.set_valign(Gtk.Align.CENTER)
+    swgs.btn_popover_colors.set_child(image_colors)
 
-    popover_colors = Gtk.Popover(css_name="sw_popover")
-    popover_colors.remove_css_class("background")
-    popover_colors.add_css_class("sw_background")
-    popover_colors.set_child(colors_box)
-    popover_colors.set_autohide(True)
-    popover_colors.set_position(Gtk.PositionType.LEFT)
-    popover_colors.set_parent(btn_popover_colors)
-
-    btn_popover_colors.connect("clicked", cb_btn_popover_colors)
+    swgs.popover_colors = Gtk.Popover(css_name="sw_popover")
+    swgs.popover_colors.remove_css_class("background")
+    swgs.popover_colors.add_css_class("sw_background")
+    swgs.popover_colors.set_child(colors_box)
+    swgs.popover_colors.set_autohide(True)
+    swgs.popover_colors.set_position(Gtk.PositionType.LEFT)
+    swgs.popover_colors.set_parent(swgs.btn_popover_colors)
+    swgs.btn_popover_colors.connect("clicked", cb_btn_popover_colors)
 
     ####___button_icon_position___.
 
     image_icon_position = Gtk.Image(css_name="sw_image")
     image_icon_position.set_from_file(IconPath.icon_rotate)
 
-    btn_icon_position = Gtk.Button(css_name="sw_button_header")
-    btn_icon_position.set_child(image_icon_position)
-    btn_icon_position.set_tooltip_markup(msg.tt_dict["icon_position"])
-    btn_icon_position.connect("clicked", cb_btn_icon_position)
+    swgs.btn_icon_position = Gtk.Button(css_name="sw_button_header")
+    swgs.btn_icon_position.set_child(image_icon_position)
+    swgs.btn_icon_position.set_tooltip_markup(msg.tt_dict["icon_position"])
+    swgs.btn_icon_position.connect("clicked", cb_btn_icon_position)
 
     ####___bottom headerbar boxes___.
 
@@ -18742,16 +18070,16 @@ def sw_activate(swgs):
         spacing=4,
     )
 
-    bottom_headerbar_start_box.append(btn_sidebar)
-    bottom_headerbar_start_box.append(btn_gmount)
-    bottom_headerbar_start_box.append(btn_bookmarks)
-    bottom_headerbar_start_box.append(btn_playlist)
+    bottom_headerbar_start_box.append(swgs.btn_sidebar)
+    bottom_headerbar_start_box.append(swgs.btn_gmount)
+    bottom_headerbar_start_box.append(swgs.btn_bookmarks)
+    bottom_headerbar_start_box.append(swgs.btn_playlist)
 
-    bottom_headerbar_center_box.append(stack_progress_main)
+    bottom_headerbar_center_box.append(swgs.stack_progress_main)
 
-    bottom_headerbar_end_box.append(btn_popover_scale)
-    bottom_headerbar_end_box.append(btn_popover_colors)
-    bottom_headerbar_end_box.append(btn_icon_position)
+    bottom_headerbar_end_box.append(swgs.btn_popover_scale)
+    bottom_headerbar_end_box.append(swgs.btn_popover_colors)
+    bottom_headerbar_end_box.append(swgs.btn_icon_position)
 
     bottom_headerbar = Gtk.HeaderBar(
         css_name="sw_header_bottom",
@@ -18764,14 +18092,14 @@ def sw_activate(swgs):
 
     ####___Sidebar main grids___.
 
-    grid_main = Gtk.Grid()
-    grid_main.set_hexpand(True)
-    grid_main.set_vexpand(True)
+    swgs.grid_main = Gtk.Grid()
+    swgs.grid_main.set_hexpand(True)
+    swgs.grid_main.set_vexpand(True)
 
-    grid_sidebar_btn = Gtk.Grid(css_name="sw_grid")
-    grid_sidebar_btn.set_vexpand(True)
-    grid_sidebar_btn.set_valign(Gtk.Align.START)
-    grid_sidebar_btn.set_row_spacing(10)
+    swgs.grid_sidebar_btn = Gtk.Grid(css_name="sw_grid")
+    swgs.grid_sidebar_btn.set_vexpand(True)
+    swgs.grid_sidebar_btn.set_valign(Gtk.Align.START)
+    swgs.grid_sidebar_btn.set_row_spacing(10)
 
     grid_main_btn = Gtk.Grid()
     grid_main_btn.set_vexpand(True)
@@ -18784,10 +18112,10 @@ def sw_activate(swgs):
 
     ####___Sidebar_menu_buttons___.
 
-    image_sidebar_logo = Gtk.Picture(css_name="sw_picture")
-    image_sidebar_logo.set_hexpand(True)
-    image_sidebar_logo.set_valign(Gtk.Align.START)
-    image_sidebar_logo.set_size_request(-1, 96)
+    swgs.image_sidebar_logo = Gtk.Picture(css_name="sw_picture")
+    swgs.image_sidebar_logo.set_hexpand(True)
+    swgs.image_sidebar_logo.set_valign(Gtk.Align.START)
+    swgs.image_sidebar_logo.set_size_request(-1, 96)
 
     count = -1
     for widget_name, icon_path in zip(sidebar_widgets, sidebar_icons):
@@ -18819,21 +18147,21 @@ def sw_activate(swgs):
         btn.set_child(box_btn)
         btn.connect("clicked", cb_btn_main)
 
-        grid_sidebar_btn.attach(btn, 0, count, 1, 1)
+        swgs.grid_sidebar_btn.attach(btn, 0, count, 1, 1)
 
-    grid_main_btn.attach(image_sidebar_logo, 0, 0, 1, 1)
-    grid_main_btn.attach(grid_sidebar_btn, 0, 1, 1, 1)
+    grid_main_btn.attach(swgs.image_sidebar_logo, 0, 0, 1, 1)
+    grid_main_btn.attach(swgs.grid_sidebar_btn, 0, 1, 1, 1)
 
     ####___Vte_terminal___.
 
-    terminal_stack = Gtk.Stack()
-    terminal_stack.set_transition_duration(0)
-    terminal_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+    swgs.terminal_stack = Gtk.Stack()
+    swgs.terminal_stack.set_transition_duration(0)
+    swgs.terminal_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
 
-    terminal_revealer = Gtk.Revealer()
-    terminal_revealer.set_transition_duration(0)
-    terminal_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-    terminal_revealer.set_reveal_child(False)
+    swgs.terminal_revealer = Gtk.Revealer()
+    swgs.terminal_revealer.set_transition_duration(0)
+    swgs.terminal_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+    swgs.terminal_revealer.set_reveal_child(False)
 
     swgs.terminal = Vte.Terminal(css_name="sw_vte")
     shell = "/bin/sh"
@@ -18914,37 +18242,40 @@ def sw_activate(swgs):
     swgs.terminal.add_controller(ctrl_rclick_term)
     swgs.terminal.add_controller(ctrl_key_term)
 
-    video_player = Gtk.Video()
-    video_player.set_visible(False)
+    swgs.video_player = Gtk.Video()
+    swgs.video_player.set_visible(False)
 
     ####___file_view_lists___.
 
-    list_store = Gio.ListStore()
-    left_dir_list = Gtk.DirectoryList()
-    left_dir_list.set_file(Gio.File.new_for_path(swgs.current_dir))
-    left_dir_list.set_monitored(True)
+    swgs.list_store = Gio.ListStore()
+    swgs.left_dir_list = Gtk.DirectoryList()
+    swgs.left_dir_list.set_file(Gio.File.new_for_path(swgs.current_dir))
+    swgs.left_dir_list.set_monitored(True)
 
-    right_list_store = Gio.ListStore()
-    right_dir_list = Gtk.DirectoryList()
-    right_dir_list.set_monitored(True)
+    swgs.right_list_store = Gio.ListStore()
+    swgs.right_dir_list = Gtk.DirectoryList()
+    swgs.right_dir_list.set_monitored(True)
 
-    grid_factory = Gtk.SignalListItemFactory()
-    list_model = Gtk.MultiSelection.new(list_store)
+    swgs.grid_factory = Gtk.SignalListItemFactory()
+    list_model = Gtk.MultiSelection.new(swgs.list_store)
     # list_model.connect('selection-changed', cb_model_selection_changed)
 
-    left_grid_view = Gtk.GridView(name="left_grid_view", css_name="sw_gridview")
-    left_grid_view.set_enable_rubberband(True)
-    left_grid_view.set_min_columns(1)
-    left_grid_view.set_max_columns(16)
-    left_grid_view.set_tab_behavior(Gtk.ListTabBehavior.ITEM)
-    left_grid_view.remove_css_class("view")
+    swgs.left_grid_view = Gtk.GridView(name="left_grid_view", css_name="sw_gridview")
+    swgs.left_grid_view.set_enable_rubberband(True)
+    swgs.left_grid_view.set_min_columns(1)
+    swgs.left_grid_view.set_max_columns(16)
+    swgs.left_grid_view.set_tab_behavior(Gtk.ListTabBehavior.ITEM)
+    swgs.left_grid_view.remove_css_class("view")
 
-    left_grid_view.set_factory(grid_factory)
-    left_grid_view.set_model(list_model)
-    left_grid_view.connect("activate", cb_item_activate)
+    if swgs.cfg.get("opengl_bg") == "True":
+        swgs.left_grid_view.add_css_class("opengl_bg")
 
-    grid_factory.connect("setup", cb_factory_setup, left_grid_view)
-    grid_factory.connect("bind", cb_factory_bind, left_grid_view)
+    swgs.left_grid_view.set_factory(swgs.grid_factory)
+    swgs.left_grid_view.set_model(list_model)
+    swgs.left_grid_view.connect("activate", cb_item_activate)
+
+    swgs.grid_factory.connect("setup", cb_factory_setup, swgs.left_grid_view)
+    swgs.grid_factory.connect("bind", cb_factory_bind, swgs.left_grid_view)
 
     ctrl_lclick_view = Gtk.GestureClick()
     ctrl_lclick_view.connect("pressed", cb_ctrl_lclick_view)
@@ -18978,11 +18309,11 @@ def sw_activate(swgs):
     # ctrl_left_view_focus.connect('enter', cb_ctrl_left_view_focus)
     # ctrl_left_view_focus.connect('leave', cb_ctrl_left_view_focus)
 
-    left_grid_view.add_controller(ctrl_drag_source)
-    left_grid_view.add_controller(ctrl_lclick_view)
-    left_grid_view.add_controller(ctrl_rclick_view)
-    left_grid_view.add_controller(ctrl_left_view_motion)
-    left_grid_view.add_controller(ctrl_left_view_focus)
+    swgs.left_grid_view.add_controller(ctrl_drag_source)
+    swgs.left_grid_view.add_controller(ctrl_lclick_view)
+    swgs.left_grid_view.add_controller(ctrl_rclick_view)
+    swgs.left_grid_view.add_controller(ctrl_left_view_motion)
+    swgs.left_grid_view.add_controller(ctrl_left_view_focus)
 
     ####___Scrolled_window___.
 
@@ -18990,80 +18321,82 @@ def sw_activate(swgs):
         css_name="sw_scrolledwindow",
         vexpand=True,
         hexpand=False,
-        min_content_height=(mon_height * 0.2),
+        min_content_height=(swgs.mon_height * 0.2),
         child=grid_main_btn,
     )
-    scrolled_about = Gtk.ScrolledWindow(
+    swgs.scrolled_about = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_stack = Gtk.ScrolledWindow(
+    swgs.scrolled_stack = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_files_info = Gtk.ScrolledWindow(
+    swgs.scrolled_files_info = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_bookmarks = Gtk.ScrolledWindow(
+    swgs.scrolled_bookmarks = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_playlist = Gtk.ScrolledWindow(
+    swgs.scrolled_playlist = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_gvol = Gtk.ScrolledWindow(
+    swgs.scrolled_gvol = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         propagate_natural_height=True,
         propagate_natural_width=True,
         halign=Gtk.Align.FILL,
         valign=Gtk.Align.FILL,
     )
-    terminal_stack.add_child(scrolled_gvol)
-    terminal_stack.add_child(swgs.terminal)
-    terminal_stack.add_child(video_player)
-    terminal_revealer.set_child(terminal_stack)
+    swgs.terminal_stack.add_child(swgs.scrolled_gvol)
+    swgs.terminal_stack.add_child(swgs.terminal)
+    swgs.terminal_stack.add_child(swgs.video_player)
+    swgs.terminal_revealer.set_child(swgs.terminal_stack)
 
-    scrolled_left_files = Gtk.ScrolledWindow(
+    swgs.scrolled_left_files = Gtk.ScrolledWindow(
         css_name="sw_scrolled_view",
         name="left_files",
         vexpand=True,
         hexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
-        child=left_grid_view,
+        child=swgs.left_grid_view,
     )
-    paned_grid_view = Gtk.Paned(
+    swgs.paned_grid_view = Gtk.Paned(
         css_name="sw_grid",
         orientation=Gtk.Orientation.HORIZONTAL,
         min_position=320,
         wide_handle=False,
     )
-    paned_grid_view.set_start_child(scrolled_left_files)
-    paned_grid_view.connect("cycle_child_focus", cb_paned_cycle_child_focus)
-    paned_grid_view.connect("cycle_handle_focus", cb_paned_cycle_handle_focus)
+    swgs.paned_grid_view.set_start_child(swgs.scrolled_left_files)
+    swgs.paned_grid_view.connect("cycle_child_focus", cb_paned_cycle_child_focus)
+    swgs.paned_grid_view.connect("cycle_handle_focus", cb_paned_cycle_handle_focus)
 
-    files_view_grid = Gtk.Paned(
+    swgs.files_view_grid = Gtk.Paned(
         name="files",
         css_name="sw_grid",
         orientation=Gtk.Orientation.VERTICAL,
     )
-    files_view_grid.set_start_child(paned_grid_view)
-    files_view_grid.set_end_child(terminal_revealer)
-    files_view_grid.add_css_class("shadow")
+    swgs.files_view_grid.set_start_child(swgs.paned_grid_view)
+    swgs.files_view_grid.set_end_child(swgs.terminal_revealer)
 
-    scrolled_startapp_page = Gtk.ScrolledWindow(
+    if swgs.colorscheme != "light":
+        swgs.files_view_grid.add_css_class("shadow")
+
+    swgs.scrolled_startapp_page = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["startapp_page"],
         vexpand=True,
@@ -19071,12 +18404,12 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    overlay_startapp_page = Gtk.Overlay(
+    swgs.overlay_startapp_page = Gtk.Overlay(
         name=vw_dict["startapp_page"],
         vexpand=True,
         hexpand=True,
     )
-    scrolled_install_wine = Gtk.ScrolledWindow(
+    swgs.scrolled_install_wine = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["install_wine"],
         vexpand=True,
@@ -19084,7 +18417,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_install_launchers = Gtk.ScrolledWindow(
+    swgs.scrolled_install_launchers = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["install_launchers"],
         vexpand=True,
@@ -19092,7 +18425,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_launch_settings = Gtk.Frame(
+    swgs.scrolled_launch_settings = Gtk.Frame(
         css_name="sw_scrolledwindow",
         name=vw_dict["launch_settings"],
         vexpand=True,
@@ -19100,7 +18433,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_mangohud_settings = Gtk.Frame(
+    swgs.scrolled_mangohud_settings = Gtk.Frame(
         css_name="sw_scrolledwindow",
         name=vw_dict["mangohud_settings"],
         vexpand=True,
@@ -19108,7 +18441,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_vkbasalt_settings = Gtk.Frame(
+    swgs.scrolled_vkbasalt_settings = Gtk.Frame(
         css_name="sw_scrolledwindow",
         name=vw_dict["vkbasalt_settings"],
         vexpand=True,
@@ -19116,7 +18449,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_global_settings = Gtk.ScrolledWindow(
+    swgs.scrolled_global_settings = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["global_settings"],
         vexpand=True,
@@ -19124,35 +18457,38 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    notebook_web = Gtk.Notebook(css_name="sw_stack", scrollable=True)
+    swgs.notebook_web = Gtk.Notebook(css_name="sw_stack", scrollable=True)
 
-    label_overlay = Gtk.Label(
+    swgs.label_overlay = Gtk.Label(
         css_name="sw_row",
         visible=False,
         valign=Gtk.Align.END,
         halign=Gtk.Align.START,
         margin_bottom=8,
     )
-    scrolled_login_page = Gtk.ScrolledWindow(
+    swgs.scrolled_login_page = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         vexpand=True,
         hexpand=True,
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    overlay_web = Gtk.Overlay(css_name="sw_overlay")
-    overlay_web.set_child(notebook_web)
-    overlay_web.add_overlay(label_overlay)
+    swgs.overlay_web = Gtk.Overlay(css_name="sw_overlay")
+    swgs.overlay_web.set_child(swgs.notebook_web)
+    swgs.overlay_web.add_overlay(swgs.label_overlay)
 
-    stack_web = Gtk.Stack(css_name="sw_stack", name="web_view")
-    stack_web.set_transition_duration(250)
-    stack_web.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
-    stack_web.add_css_class("shadow")
-    stack_web.add_css_class("darkened")
-    stack_web.add_child(scrolled_login_page)
-    stack_web.add_child(overlay_web)
+    swgs.stack_web = Gtk.Stack(css_name="sw_stack", name="web_view")
+    swgs.stack_web.set_transition_duration(250)
+    swgs.stack_web.set_transition_type(Gtk.StackTransitionType.SLIDE_UP_DOWN)
 
-    scrolled_gog_data = Gtk.ScrolledWindow(
+    if swgs.colorscheme != "light":
+        swgs.stack_web.add_css_class("shadow")
+
+    swgs.stack_web.add_css_class("darkened")
+    swgs.stack_web.add_child(swgs.scrolled_login_page)
+    swgs.stack_web.add_child(swgs.overlay_web)
+
+    swgs.scrolled_gog_data = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["gog_data"],
         vexpand=True,
@@ -19160,7 +18496,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_epic_data = Gtk.ScrolledWindow(
+    swgs.scrolled_epic_data = Gtk.ScrolledWindow(
         css_name="sw_scrolledwindow",
         name=vw_dict["epic_data"],
         vexpand=True,
@@ -19168,7 +18504,7 @@ def sw_activate(swgs):
         valign=Gtk.Align.FILL,
         halign=Gtk.Align.FILL,
     )
-    scrolled_winetricks = Gtk.ScrolledWindow(
+    swgs.scrolled_winetricks = Gtk.ScrolledWindow(
         css_name="sw_flowbox",
         name=vw_dict["winetricks"],
         visible=False,
@@ -19176,105 +18512,105 @@ def sw_activate(swgs):
 
     ####___Sidebar_frames___.
 
-    frame_main = Gtk.Frame(
+    swgs.frame_main = Gtk.Frame(
         css_name="sw_frame",
         child=scrolled_main,
     )
     label_about = Gtk.Label(css_name="sw_label_title", label=btn_dict["about"])
     label_about.set_margin_top(12)
 
-    frame_about = Gtk.Frame(
+    swgs.frame_about = Gtk.Frame(
         css_name="sw_frame",
         label_widget=label_about,
-        child=scrolled_about,
+        child=swgs.scrolled_about,
     )
-    frame_about.set_label_align(0.5)
+    swgs.frame_about.set_label_align(0.5)
 
     label_files_info = Gtk.Label(
         css_name="sw_label_title",
         label=btn_dict["files_info"],
         margin_top=12,
     )
-    frame_stack = Gtk.Frame(
+    swgs.frame_stack = Gtk.Frame(
         css_name="sw_frame",
-        child=scrolled_stack,
+        child=swgs.scrolled_stack,
     )
-    frame_files_info = Gtk.Frame(
+    swgs.frame_files_info = Gtk.Frame(
         css_name="sw_frame",
         label_widget=label_files_info,
-        child=scrolled_files_info,
+        child=swgs.scrolled_files_info,
     )
-    frame_files_info.set_label_align(0.5)
+    swgs.frame_files_info.set_label_align(0.5)
 
     label_bookmarks = Gtk.Label(
         css_name="sw_label_title",
         label=btn_dict["bookmarks"],
         margin_top=12,
     )
-    frame_bookmarks = Gtk.Frame(
+    swgs.frame_bookmarks = Gtk.Frame(
         css_name="sw_frame",
         label_widget=label_bookmarks,
-        child=scrolled_bookmarks,
+        child=swgs.scrolled_bookmarks,
     )
-    frame_bookmarks.set_label_align(0.5)
+    swgs.frame_bookmarks.set_label_align(0.5)
 
     label_playlist = Gtk.Label(
         css_name="sw_label_title",
         label=btn_dict["playlist"],
         margin_top=12,
     )
-    frame_playlist = Gtk.Frame(
+    swgs.frame_playlist = Gtk.Frame(
         css_name="sw_frame",
         label_widget=label_playlist,
-        child=scrolled_playlist,
+        child=swgs.scrolled_playlist,
     )
-    frame_playlist.set_label_align(0.5)
+    swgs.frame_playlist.set_label_align(0.5)
 
     ####___Add_widgets_to_stack___.
 
-    stack_sidebar = Gtk.Stack(css_name="sw_stack")
-    stack_sidebar.set_transition_duration(200)
-    stack_sidebar.set_transition_type(Gtk.StackTransitionType.ROTATE_LEFT_RIGHT)
-    stack_sidebar.add_child(frame_main)
-    stack_sidebar.add_child(frame_about)
-    stack_sidebar.add_child(frame_stack)
-    stack_sidebar.add_child(frame_files_info)
-    stack_sidebar.add_child(frame_bookmarks)
-    stack_sidebar.add_child(frame_playlist)
+    swgs.stack_sidebar = Gtk.Stack(css_name="sw_stack")
+    swgs.stack_sidebar.set_transition_duration(200)
+    swgs.stack_sidebar.set_transition_type(Gtk.StackTransitionType.ROTATE_LEFT_RIGHT)
+    swgs.stack_sidebar.add_child(swgs.frame_main)
+    swgs.stack_sidebar.add_child(swgs.frame_about)
+    swgs.stack_sidebar.add_child(swgs.frame_stack)
+    swgs.stack_sidebar.add_child(swgs.frame_files_info)
+    swgs.stack_sidebar.add_child(swgs.frame_bookmarks)
+    swgs.stack_sidebar.add_child(swgs.frame_playlist)
 
     ####___Add_view_pages_to_stack___.
 
-    stack_settings = Gtk.Stack(
+    swgs.stack_settings = Gtk.Stack(
         transition_duration=250,
         transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         vhomogeneous=False,
     )
-    stack_settings.add_named(scrolled_launch_settings, vw_dict["launch_settings"])
-    stack_settings.add_named(scrolled_mangohud_settings, vw_dict["mangohud_settings"])
-    stack_settings.add_named(scrolled_vkbasalt_settings, vw_dict["vkbasalt_settings"])
+    swgs.stack_settings.add_named(swgs.scrolled_launch_settings, vw_dict["launch_settings"])
+    swgs.stack_settings.add_named(swgs.scrolled_mangohud_settings, vw_dict["mangohud_settings"])
+    swgs.stack_settings.add_named(swgs.scrolled_vkbasalt_settings, vw_dict["vkbasalt_settings"])
 
-    main_stack = Gtk.Stack(css_name="sw_stack")
-    main_stack.set_transition_duration(128)
-    main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-    main_stack.add_named(files_view_grid, vw_dict["files"])
-    main_stack.add_named(scrolled_global_settings, vw_dict["global_settings"])
-    main_stack.add_named(scrolled_install_launchers, vw_dict["install_launchers"])
-    main_stack.add_named(scrolled_install_wine, vw_dict["install_wine"])
-    main_stack.add_named(scrolled_winetricks, vw_dict["winetricks"])
-    main_stack.add_named(stack_web, vw_dict["web_view"])
-    main_stack.add_named(scrolled_gog_data, vw_dict["gog_data"])
-    main_stack.add_named(scrolled_epic_data, vw_dict["epic_data"])
-    main_stack.add_named(overlay_startapp_page, "startapp_page")
+    swgs.main_stack = Gtk.Stack(css_name="sw_stack")
+    swgs.main_stack.set_transition_duration(128)
+    swgs.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+    swgs.main_stack.add_named(swgs.files_view_grid, vw_dict["files"])
+    swgs.main_stack.add_named(swgs.scrolled_global_settings, vw_dict["global_settings"])
+    swgs.main_stack.add_named(swgs.scrolled_install_launchers, vw_dict["install_launchers"])
+    swgs.main_stack.add_named(swgs.scrolled_install_wine, vw_dict["install_wine"])
+    swgs.main_stack.add_named(swgs.scrolled_winetricks, vw_dict["winetricks"])
+    swgs.main_stack.add_named(swgs.stack_web, vw_dict["web_view"])
+    swgs.main_stack.add_named(swgs.scrolled_gog_data, vw_dict["gog_data"])
+    swgs.main_stack.add_named(swgs.scrolled_epic_data, vw_dict["epic_data"])
+    swgs.main_stack.add_named(swgs.overlay_startapp_page, "startapp_page")
 
     ####___Overlay___.
 
-    main_overlay = Gtk.Overlay(css_name="sw_overlay")
-    main_overlay.set_name("main_overlay")
-    main_overlay.set_child(main_stack)
+    swgs.main_overlay = Gtk.Overlay(css_name="sw_overlay")
+    swgs.main_overlay.set_name("main_overlay")
+    swgs.main_overlay.set_child(swgs.main_stack)
 
     ####___Grid_info___.
 
-    title_info = Gtk.Label(
+    swgs.title_info = Gtk.Label(
         css_name="sw_label",
         xalign=0,
         wrap=True,
@@ -19284,7 +18620,7 @@ def sw_activate(swgs):
         halign=Gtk.Align.FILL,
         valign=Gtk.Align.CENTER,
     )
-    label_info = Gtk.Label(
+    swgs.label_info = Gtk.Label(
         css_name="sw_label_desc",
         xalign=0,
         wrap=True,
@@ -19294,10 +18630,11 @@ def sw_activate(swgs):
         halign=Gtk.Align.FILL,
         valign=Gtk.Align.CENTER,
     )
-    image_info = Gtk.Image(css_name="sw_picture", width_request=24, height_request=24)
-    btn_info_response = Gtk.Button(css_name="sw_button", child=image_info)
-    btn_info_response.set_visible(False)
-    btn_info_box = Gtk.Box(
+    swgs.image_info = Gtk.Image(css_name="sw_picture", width_request=24, height_request=24)
+    swgs.btn_info_response = Gtk.Button(css_name="sw_button", child=swgs.image_info)
+    swgs.btn_info_response.set_visible(False)
+
+    swgs.btn_info_box = Gtk.Box(
         css_name="sw_box",
         orientation=Gtk.Orientation.HORIZONTAL,
         spacing=4,
@@ -19306,15 +18643,17 @@ def sw_activate(swgs):
         halign=Gtk.Align.END,
         valign=Gtk.Align.CENTER,
     )
-    btn_info_box.append(btn_info_response)
-    btn_info_exit = Gtk.Button(
+    swgs.btn_info_box.append(swgs.btn_info_response)
+
+    swgs.btn_info_exit = Gtk.Button(
         css_name="sw_wc_close",
         hexpand=True,
         vexpand=True,
         halign=Gtk.Align.END,
         valign=Gtk.Align.CENTER,
     )
-    grid_info = Gtk.Grid(
+
+    swgs.grid_info = Gtk.Grid(
         css_name="sw_row",
         row_spacing=8,
         column_spacing=8,
@@ -19325,54 +18664,54 @@ def sw_activate(swgs):
         margin_bottom=16,
         margin_end=16,
     )
-    grid_info.set_size_request(280, -1)
-    grid_info.attach(title_info, 0, 0, 1, 1)
-    grid_info.attach(btn_info_exit, 1, 0, 1, 1)
-    grid_info.attach(label_info, 0, 1, 1, 1)
-    grid_info.attach(btn_info_box, 1, 1, 1, 1)
-    grid_info.set_visible(False)
-    grid_info.add_css_class("padding_8")
+    swgs.grid_info.set_size_request(280, -1)
+    swgs.grid_info.attach(swgs.title_info, 0, 0, 1, 1)
+    swgs.grid_info.attach(swgs.btn_info_exit, 1, 0, 1, 1)
+    swgs.grid_info.attach(swgs.label_info, 0, 1, 1, 1)
+    swgs.grid_info.attach(swgs.btn_info_box, 1, 1, 1, 1)
+    swgs.grid_info.set_visible(False)
+    swgs.grid_info.add_css_class("padding_8")
 
-    main_overlay.add_overlay(grid_info)
+    swgs.main_overlay.add_overlay(swgs.grid_info)
 
     ####___Revealer___.
 
-    sidebar_revealer = Gtk.Revealer(css_name="sw_revealer")
-    sidebar_revealer.set_name("sidebar")
-    sidebar_revealer.set_hexpand(True)
-    sidebar_revealer.set_halign(Gtk.Align.START)
-    sidebar_revealer.set_transition_duration(250)
-    sidebar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
-    sidebar_revealer.set_child(stack_sidebar)
+    swgs.sidebar_revealer = Gtk.Revealer(css_name="sw_revealer")
+    swgs.sidebar_revealer.set_name("sidebar")
+    swgs.sidebar_revealer.set_hexpand(True)
+    swgs.sidebar_revealer.set_halign(Gtk.Align.START)
+    swgs.sidebar_revealer.set_transition_duration(250)
+    swgs.sidebar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+    swgs.sidebar_revealer.set_child(swgs.stack_sidebar)
 
-    empty_box = Gtk.Box(css_name="sw_shade_box")
-    empty_box.set_size_request(320, -1)
+    swgs.empty_box = Gtk.Box(css_name="sw_shade_box")
+    swgs.empty_box.set_size_request(320, -1)
 
-    flap_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-    flap_box.append(empty_box)
-    flap_box.append(main_overlay)
+    swgs.flap_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+    swgs.flap_box.append(swgs.empty_box)
+    swgs.flap_box.append(swgs.main_overlay)
 
-    flap_overlay = Gtk.Overlay(css_name="sw_overlay")
-    flap_overlay.set_vexpand(True)
-    flap_overlay.set_child(flap_box)
-    flap_overlay.add_overlay(sidebar_revealer)
-    flap_overlay.connect("get-child-position", get_sidebar_position)
+    swgs.flap_overlay = Gtk.Overlay(css_name="sw_overlay")
+    swgs.flap_overlay.set_vexpand(True)
+    swgs.flap_overlay.set_child(swgs.flap_box)
+    swgs.flap_overlay.add_overlay(swgs.sidebar_revealer)
+    swgs.flap_overlay.connect("get-child-position", get_sidebar_position)
 
-    top_headerbar_revealer = Gtk.Revealer(css_name="sw_revealer")
-    top_headerbar_revealer.set_transition_duration(250)
-    top_headerbar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-    top_headerbar_revealer.set_child(top_headerbar)
-    top_headerbar_revealer.set_reveal_child(True)
+    swgs.top_headerbar_revealer = Gtk.Revealer(css_name="sw_revealer")
+    swgs.top_headerbar_revealer.set_transition_duration(250)
+    swgs.top_headerbar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+    swgs.top_headerbar_revealer.set_child(top_headerbar)
+    swgs.top_headerbar_revealer.set_reveal_child(True)
 
-    bottom_headerbar_revealer = Gtk.Revealer(css_name="sw_revealer")
-    bottom_headerbar_revealer.set_transition_duration(250)
-    bottom_headerbar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-    bottom_headerbar_revealer.set_child(bottom_headerbar)
-    bottom_headerbar_revealer.set_reveal_child(True)
+    swgs.bottom_headerbar_revealer = Gtk.Revealer(css_name="sw_revealer")
+    swgs.bottom_headerbar_revealer.set_transition_duration(250)
+    swgs.bottom_headerbar_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
+    swgs.bottom_headerbar_revealer.set_child(bottom_headerbar)
+    swgs.bottom_headerbar_revealer.set_reveal_child(True)
 
-    grid_main.attach(top_headerbar_revealer, 0, 0, 1, 1)
-    grid_main.attach(flap_overlay, 0, 1, 1, 1)
-    grid_main.attach(bottom_headerbar_revealer, 0, 2, 1, 1)
+    swgs.grid_main.attach(swgs.top_headerbar_revealer, 0, 0, 1, 1)
+    swgs.grid_main.attach(swgs.flap_overlay, 0, 1, 1, 1)
+    swgs.grid_main.attach(swgs.bottom_headerbar_revealer, 0, 2, 1, 1)
 
     ####___Event_controllers___.
 
@@ -19392,7 +18731,7 @@ def sw_activate(swgs):
 
     gl_image = get_gl_image()
     gl_cover = Gtk.Overlay()
-    gl_cover.add_overlay(grid_main)
+    gl_cover.add_overlay(swgs.grid_main)
     gl_cover.set_child(SwRenderArea(swgs.root_window, gl_image))
     gl_cover.set_size_request(840, 640)
 
@@ -19424,6 +18763,14 @@ def sw_activate(swgs):
 
 
 if __name__ == "__main__":
+
+    # import libpyrst
+    # hello = libpyrst.hello(f'{environ.get("USER")}')
+    # bye = libpyrst.bye(f'{environ.get("USER")}')
+    # hasta = libpyrst.hasta_la_vista(f'{environ.get("USER")}')
+    # print(hello)
+    # print(bye)
+    # print(hasta)
 
     mp.set_start_method('fork')
     mgr = mp.Manager()
@@ -19465,32 +18812,15 @@ if __name__ == "__main__":
         process_workers.append(mp_process)
         mp_process.start()
 
-    if '--service' in argv:
-        sw = StartWineGraphicalShell(
-            "ru.launcher.StartWine",
-            Gio.ApplicationFlags.IS_SERVICE | Gio.ApplicationFlags.HANDLES_COMMAND_LINE
-        )
-        sw.add_main_option(
-            "service",
-            ord("s"),
-            GLib.OptionFlags.NONE,
-            GLib.OptionArg.NONE,
-            "Run as D-Bus activatable service",
-            None
-        )
-        try:
-            sw.run(argv)
-        except KeyboardInterrupt:
-            sw.quit()
-    else:
-        start_tray()
-        sw = StartWineGraphicalShell(
-            "ru.launcher.StartWine",
-            Gio.ApplicationFlags.DEFAULT_FLAGS,
-        )
-        try:
-            sw.run()
-        except (Exception, KeyboardInterrupt):
-            sw.quit()
+    start_tray()
+
+    sw = StartWineGraphicalShell(
+        "ru.launcher.StartWine",
+        Gio.ApplicationFlags.DEFAULT_FLAGS,
+    )
+    try:
+        sw.run()
+    except (Exception, KeyboardInterrupt):
+        sw.quit()
 
 

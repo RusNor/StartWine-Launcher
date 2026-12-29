@@ -220,8 +220,12 @@ try_clear_pfx () {
     try_remove "$WINEPREFIX/drive_c/Program Files (x86)/Windows NT"
     try_remove "$WINEPREFIX/drive_c/Program Files (x86)/Microsoft"
 
-    "${WINELOADER}" wineboot || clear && print_error "There is a problem initializing the Wine prefix!"
-    "${WINESERVER}" -w
+    if "${WINELOADER}" wineboot ; then
+        "${WINESERVER}" -w
+    else
+        clear
+        print_error "There is a problem initializing the Wine prefix!"
+    fi
 
     return 0
 
@@ -247,7 +251,7 @@ libraries_init_error () {
 
 }
 
-sw_win_ver () {
+try_win_ver () {
 
     if grep -i "ProductName.*Microsoft Windows $SW_USE_WINDOWS_VER" "$WINEPREFIX/system.reg" &>/dev/null ; then
         print_info "Wine Windows ${SW_USE_WINDOWS_VER}"
@@ -266,58 +270,35 @@ sw_win_ver () {
 
 }
 
-#try_wine_dpi () {
-#
-#    export SW_USE_WINE_DPI=1
-#
-#    if [ "${SW_USE_WINE_DPI}" == 1 ]; then
-#        screen_height="$(xrandr --current 2>/dev/null|awk '/primary/ {for(i=1;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+/) {split($i,a,"+"); print a[1]}}'|cut -d'x' -f2)"
-#        screen_height=${screen_height:-1080}
-#
-#        if [ "$screen_height" -le 900 ]; then
-#            export SW_USE_WINE_DPI="80"
-#        elif [ "$screen_height" -le 1080 ]; then
-#            export SW_USE_WINE_DPI="96"
-#        elif [ "$screen_height" -le 1440 ]; then
-#            export SW_USE_WINE_DPI="120"
-#        elif [ "$screen_height" -le 1600 ]; then
-#            export SW_USE_WINE_DPI="144"
-#        elif [ "$screen_height" -le 2160 ]; then
-#            export SW_USE_WINE_DPI="192"
-#        else
-#            export SW_USE_WINE_DPI="240"
-#        fi
-#    fi
-#
-#    case "${SW_USE_WINE_DPI}" in
-#        80|96|120|144|168|192|216|240|288|336|384|432|480) DPI_VALUE="${SW_USE_WINE_DPI}" ;;
-#        *) DPI_VALUE=96 ;;
-#    esac
-#
-#    HEX_VALUE=$(printf "%08x" "$DPI_VALUE")
-#
-#    if grep -i "LogPixels.*${HEX_VALUE}" "${WINEPREFIX}/user.reg" &>/dev/null ; then
-#        print_info "Wine DPI already ${DPI_VALUE}"
-#        return 0
-#    else
-#        if "${WINELOADER}" reg add "HKEY_CURRENT_USER\Control Panel\Desktop" /v LogPixels /t REG_DWORD /d "${DPI_VALUE}" /f &>/dev/null ; then
-#            print_info "Wine DPI set to ${DPI_VALUE}"
-#            return 0
-#        else
-#            return 1
-#        fi
-#    fi
-#
-#}
+try_wine_dpi () {
 
-sw_check_url () {
+    DPI_VALUE=${SW_DPI_MODE:-96}
+
+    HEX_VALUE=$(printf "%08x" "$DPI_VALUE")
+
+    if grep -i "LogPixels.*${HEX_VALUE}" "${WINEPREFIX}/user.reg" &>/dev/null ; then
+        print_info "Wine DPI already ${DPI_VALUE}"
+        return 0
+    else
+        if "${WINELOADER}" reg add "HKEY_CURRENT_USER\Control Panel\Desktop" /v LogPixels /t REG_DWORD /d "${DPI_VALUE}" /f &>/dev/null ; then
+            "${WINESERVER}" -w
+            print_info "Wine DPI set to ${DPI_VALUE}"
+            return 0
+        else
+            return 1
+        fi
+    fi
+
+}
+
+try_check_url () {
 
     timeout=3
     tmp_file=$(mktemp)
     URL_DOWNLOAD=""
 
     check_speed() {
-        export url=$1
+        local url="$1"
 
         res=$(curl -r 0-10485760 -L -s -m $timeout -o /dev/null -w "%{http_code} %{speed_download}" "$url" 2>/dev/null)
         status=$(echo $res | cut -d' ' -f1)
@@ -516,7 +497,7 @@ try_fix_pfx () {
 
 }
 
-sw_shortcuts_autoinstall () {
+try_shortcuts_autoinstall () {
 
     export SW_GAME_EXE="${WINEPREFIX}/${SW_USE_EXE}"
     export SW_GAME_NAME="$(basename "${SW_GAME_EXE}" | sed -E 's/\.(exe|msi|bat|lnk|sh)$//gi; s/ /_/g')"
@@ -589,104 +570,78 @@ try_link_d3d_plugins () {
 
 try_get_wine_ver () {
 
-    url_list=(
-        "https://api.github.com/repos/Kron4ek/Wine-Builds/releases?per_page=100&page=1"
-        "https://api.github.com/repos/RusNor/Wine-Steam-Proton/releases?per_page=100&page=1"
-        "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=86&page=1"
-        "https://api.github.com/repos/doitsujin/dxvk/releases?per_page=60&page=1"
-        "https://api.github.com/repos/HansKristian-Work/vkd3d-proton/releases?per_page=60&page=1"
-        "https://api.github.com/repos/Etaash-mathamsetty/Proton/releases?per_page=100&page=1"
+    BASE_URL="https://startwine-launcher.ru/StartWine-data"
+
+    declare -A PATHS=(
+
+        [wine_staging]="wine-staging"
+        [wine_steam_proton]="wine-steam-proton"
+        [wine_proton_ge]="proton-ge-custom"
+        [wine_staging_tkg]="wine-staging-tkg"
+        [wine_proton_em]="proton-em"
+        [vulkan]="vulkan"
+
     )
 
-    grep_url() { grep 'browser_download_url'|grep -iEo 'https.*download.*\.tar\.gz|https.*download.*\.tar\.xz|https.*download.*\.tar\.zst'|sed "s/.*-x86.tar.xz//g" ; }
+    get_versions() { curl -s "${BASE_URL}/${PATHS[$1]}/" | grep -oP '[^" ]+\.tar\.(xz|gz|zst)(?=")' | sort -V -r | uniq ; }
 
-    staging_ver=$(curl -s "${url_list[0]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export staging_ver
-    steam_proton_ver=$(curl -s "${url_list[1]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export steam_proton_ver
-    proton_ge_ver=$(curl -s "${url_list[2]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export proton_ge_ver
-    dxvk_ver=$(curl -s "${url_list[3]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export dxvk_ver
-    vkd3d_ver=$(curl -s "${url_list[4]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export vkd3d_ver
-    proton_em_ver=$(curl -s "${url_list[5]}"|grep_url|tr -d '"'|tr '\n' ' ')
-    export proton_em_ver
+    declare -A LISTS
 
-    for staging in $staging_ver ; do
-        [[ $staging == *"staging-amd64"* && \
-           $staging != *"-rc"* && \
-           $staging != *"wow64"* ]] && \
-            staging_list+="$staging "
-        [[ $staging == *"staging-tkg-amd64"* && \
-           $staging != *"-rc"* && \
-           $staging != *"wow64"* ]] && \
-            staging_tkg_list+="$staging "
+    for key in wine_staging wine_steam_proton wine_proton_ge wine_staging_tkg wine_proton_em ; do
+        files=$(get_versions "$key")
+        [[ "$key" == "wine_staging" ]] && files=$(echo "$files" | grep "staging-amd64")
+        [[ "$key" == "wine_staging_tkg" ]] && files=$(echo "$files" | grep "staging-tkg-amd64")
+
+        if [[ -n "$files" ]]; then
+            LISTS[$key]=$(echo "$files" | sed "s|^|${BASE_URL}/${PATHS[$key]}/|" | tr '\n' ' ' | xargs)
+        else
+            LISTS[$key]=""
+        fi
     done
 
-    for proton_ge in $proton_ge_ver ; do
-        [[ $proton_ge != *"tar.zst"* ]] && \
-            proton_ge_list+="$proton_ge "
-    done
+    if [[ -n "${LISTS[wine_staging]}" && \
+          -n "${LISTS[wine_steam_proton]}" && \
+          -n "${LISTS[wine_proton_ge]}" && \
+          -n "${LISTS[wine_staging_tkg]}" && \
+          -n "${LISTS[wine_proton_em]}" ]]; then
+        {
+            echo "{"
+            echo "\"wine_staging\": \"${LISTS[wine_staging]}\","
+            echo "\"wine_steam_proton\": \"${LISTS[wine_steam_proton]}\","
+            echo "\"wine_proton_ge\": \"${LISTS[wine_proton_ge]}\","
+            echo "\"wine_staging_tkg\": \"${LISTS[wine_staging_tkg]}\","
+            echo "\"wine_proton_em\": \"${LISTS[wine_proton_em]}\""
+            echo "}"
+        } > "${START_WINE_PATH}/data/scripts/wine_version.json"
+    fi
 
-    for proton_em in $proton_em_ver ; do
-        [[ $proton_em == *"proton-EM"* && \
-           $proton_em != *"HDR"* && \
-           $proton_em != *"-rc"* && \
-           $proton_em != *"-beta"* && \
-           $proton_em != *-[0-9][[:alpha:]]* ]] && \
-            proton_em_list+="$proton_em "
-    done
+    vulkan_files=$(get_versions "vulkan")
+    dxvk_list=$(echo "$vulkan_files" | grep "dxvk-" | sed 's/dxvk-//; s/\.tar\.gz//' | tr '\n' ' ' | xargs)
+    vkd3d_list=$(echo "$vulkan_files" | grep "vkd3d-" | sed 's/vkd3d-proton-//; s/\.tar\.zst//' | tr '\n' ' ' | xargs)
 
-    for dxvk in $dxvk_ver ; do
-        [[ $dxvk == *"dxvk"* && $dxvk != *"dxvk-native"* ]] && \
-            dxvk_list+="$(basename  $(dirname $dxvk) | tr -d "v") "
-    done
+    if [[ -n "${dxvk_list}" && -n "${vkd3d_list}" ]]; then
+        {
+            echo "{"
+            echo "\"dxvk\": \"${dxvk_list}\","
+            echo "\"vkd3d\": \"${vkd3d_list}\""
+            echo "}"
+        } > "${START_WINE_PATH}/data/scripts/dxvk_vkd3d_version.json"
+    fi
 
-    for vkd3d in $vkd3d_ver ; do
-        vkd3d_list+="$(basename  $(dirname $vkd3d) | tr -d "v") "
-    done
+    dxvk_ver=$(echo "$dxvk_list" | awk '{print $1}')
+    vkd3d_ver=$(echo "$vkd3d_list" | awk '{print $1}')
+    ge_file=$(echo "${LISTS[wine_proton_ge]}" | awk '{print $1}')
+    ge_ver=$(basename "$ge_file" .tar.gz)
 
-    {
-        echo "{"
-        echo "\"wine_staging\": \"${staging_list[*]}\","
-        echo "\"wine_steam_proton\": \"$steam_proton_ver\","
-        echo "\"wine_proton_ge\": \"$proton_ge_list\","
-        echo "\"wine_staging_tkg\": \"${staging_tkg_list[*]}\","
-        echo "\"wine_proton_em\": \"$proton_em_list\""
-        echo "}"
-    } > "${START_WINE_PATH}/data/scripts/wine_version.json"
+    [[ -n "$dxvk_ver" ]] && print_info "update to dxvk-${dxvk_ver}"
+    [[ -n "$vkd3d_ver" ]] && print_info "update to vkd3d-${vkd3d_ver}"
+    [[ -n "$ge_ver" ]] && print_info "update to ${ge_ver}"
 
-    {
-        echo "{"
-        echo "\"dxvk\": \"${dxvk_list[*]}\","
-        echo "\"vkd3d\": \"${vkd3d_list[*]}\""
-        echo "}"
-    } > "${START_WINE_PATH}/data/scripts/dxvk_vkd3d_version.json"
+    DEF_CONF_FILE="${START_WINE_PATH}/data/app_config/.default/default"
 
-    for dxvk_list_ver in $dxvk_list ; do
-        dxvk_ver=$dxvk_list_ver
-        break
-    done
-
-    [ -n "$dxvk_ver" ] && \
-        sed -i "s%DXVK_VER=.*%DXVK_VER=\"$dxvk_ver\"%" "${START_WINE_PATH}/data/app_config/.default/default"
-
-    for vkd3d_list_ver in $vkd3d_list ; do
-        vkd3d_ver=$vkd3d_list_ver
-        break
-    done
-
-    [ -n "$vkd3d_ver" ] && \
-        sed -i "s%VKD3D_VER=.*%VKD3D_VER=\"$vkd3d_ver\"%" "${START_WINE_PATH}/data/app_config/.default/default"
-
-    for ge_ver_list in $proton_ge_ver ; do
-        ge_ver="$(basename  $(dirname $ge_ver_list))"
-        break
-    done
-
-    [ -n "$ge_ver" ] && \
-        sed -i "s%USE_WINE=.*%USE_WINE=\"$ge_ver\"%" "${START_WINE_PATH}/data/app_config/.default/default"
+    [[ -n "$dxvk_ver" ]]  && sed -i "s%DXVK_VER=.*%DXVK_VER=\"${dxvk_ver}\"%" "$DEF_CONF_FILE"
+    [[ -n "$vkd3d_ver" ]] && sed -i "s%VKD3D_VER=.*%VKD3D_VER=\"${vkd3d_ver}\"%" "$DEF_CONF_FILE"
+    [[ -n "$ge_ver" ]]    && sed -i "s%USE_WINE=.*%USE_WINE=\"${ge_ver}\"%" "$DEF_CONF_FILE"
 
     return 0
 
@@ -696,7 +651,7 @@ try_update_sw () {
 
     echo "${START_WINE_PATH}" > "${HOME}/.config/swrc"
 
-    GIT_VER=$(curl -s https://api.github.com/repos/RusNor/StartWine-Launcher/releases/latest | jq -r '.tag_name' | tr -dc '0-9')
+    GIT_VER=$(curl -s https://startwine-launcher.ru/StartWine-data/releases/|grep -oP 'StartWine_v\K[0-9]+'|tail -n1)
 
     if [ -z "${GIT_VER}" ]; then
         "$CRIER" -e "$(eval_gettext "Сheck internet connection")"
@@ -715,7 +670,7 @@ try_update_sw () {
                     "https://github.com/RusNor/Utils-data/releases/download/utils/utils.tar.xz"
                 )
 
-                sw_check_url
+                try_check_url
 
                 try_remove "${START_WINE_PATH}/data/tools/utils"
                 try_remove "${START_WINE_PATH}/data/tmp/utils.tar.xz"
@@ -736,7 +691,7 @@ try_update_sw () {
                     "https://github.com/RusNor/pfx_backup/releases/download/pfx_default/pfx_default.iso"
                 )
 
-                sw_check_url
+                try_check_url
 
                 try_remove "${START_WINE_PATH}/data/pfx_backup/pfx_default.iso"
 
@@ -752,7 +707,7 @@ try_update_sw () {
                     "https://github.com/RusNor/StartWine-Launcher/releases/download/StartWine_v${GIT_VER}/StartWine_v${GIT_VER}.tar.xz"
                 )
 
-                sw_check_url
+                try_check_url
 
                 try_remove "${START_WINE_PATH}/data/tmp/StartWine"
                 try_remove "${START_WINE_PATH}/data/tmp/StartWine_v${GIT_VER}.tar.xz"
@@ -794,7 +749,7 @@ try_download_pfx_dn_default () {
             "https://github.com/RusNor/pfx_backup/releases/download/pfx_default/pfx_dn_default.iso"
         )
 
-        sw_check_url
+        try_check_url
 
         "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/pfx_backup/pfx_dn_default.iso"
     fi
@@ -853,6 +808,7 @@ export WINEPREFIX="${START_WINE_PATH}/data/pfx/${SW_USE_PFX}"
 
 ###############################   EXPORT   #####################################
 
+#export PROTON_DUALSENSE_SPEAKER=0
 export WINE_DISABLE_WRITE_WATCH=1
 export DXVK_VER="${SW_USE_DXVK_VER}"
 export VKD3D_VER="${SW_USE_VKD3D_VER}"
@@ -861,6 +817,7 @@ export DRIVE_E="$WINEPREFIX/dosdevices/e:"
 export DRIVE_H="$WINEPREFIX/dosdevices/h:"
 export DRIVE_Z="$WINEPREFIX/dosdevices/z:"
 export SW_DESKTOP_DIR="$(xdg-user-dir DESKTOP)"
+export SW_SYS_ULIMIT="$(ulimit -Hn 2>/dev/null)"
 export CRIER="${START_WINE_PATH}/data/scripts/sw_start"
 export SW_RUN_RUNIMAGE="${START_WINE_PATH}/data/runtime/sw"
 
@@ -913,10 +870,11 @@ if [ ! -f "${HOME}/.local/share/applications/ru.launcher.StartWine.desktop" ]; t
         echo "[Desktop Entry]"
         echo "Name=StartWine"
         echo "Exec=env \"${SW_RUN_RUNIMAGE}\" %F"
+        echo "Comment=Launch Windows applications on Linux operating systems"
         echo "Comment[ru]=Запуск приложений Windows в операционных системах Linux"
-        echo "Comment[en_GB]=Launch Windows applications on Linux operating systems"
         echo "Comment[zh_CN]=在Linux操作系统上启动Windows应用程序"
         echo "Comment[pt_PT]=Executando aplicativos do Windows em sistemas operacionais Linux"
+        echo "StartupWMClass=StartWine"
         echo "Type=Application"
         echo "MimeType=application/x-wine-extension-msp;application/x-msi;application/x-ms-dos-executable;"
         echo "Categories=Game;"
@@ -938,10 +896,11 @@ if [ ! -f "${HOME}/.local/share/applications/ru.launcher.StartWineShell.desktop"
         echo "[Desktop Entry]"
         echo "Name=StartWineShell"
         echo "Exec=env \"${SW_RUN_RUNIMAGE}\" --shell %F"
+        echo "Comment=Launch Windows applications on Linux operating systems"
         echo "Comment[ru]=Запуск приложений Windows в операционных системах Linux"
-        echo "Comment[en_GB]=Launch Windows applications on Linux operating systems"
         echo "Comment[zh_CN]=在Linux操作系统上启动Windows应用程序"
         echo "Comment[pt_PT]=Executando aplicativos do Windows em sistemas operacionais Linux"
+        echo "StartupWMClass=StartWineShell"
         echo "Type=Application"
         echo "MimeType=application/x-wine-extension-msp;application/x-msi;application/x-ms-dos-executable;"
         echo "Categories=Game;"
@@ -955,8 +914,8 @@ if [ ! -f "${HOME}/.local/share/applications/ru.launcher.Steam-SW.desktop" ]; th
         echo "[Desktop Entry]"
         echo "Name=Steam-SW"
         echo "Exec=env \"${START_WINE_PATH}/data/runtime/steam-sw\" %U"
+        echo "Comment=Application for organizing and running games on Steam"
         echo "Comment[ru]=Приложение для игр и управления играми в Steam"
-        echo "Comment[en_GB]=Application for organizing and running games on Steam"
         echo "Comment[zh_CN]=管理和进行 Steam 游戏的应用程序"
         echo "Comment[pt_PT]=Aplicação para organizar e executar jogos no Steam"
         echo "Type=Application"
@@ -1004,40 +963,93 @@ if [ "${SW_USE_MANGOHUD}" == 1 ]; then
 
 fi
 
-if [ "${SW_USE_VIRTUAL_DESKTOP}" == 1 ]; then
+if [[ "${SW_USE_VIRTUAL_DESKTOP}" == 1 ]]; then
     VDESKTOP="explorer /desktop=StartWine,$(xrandr --current 2>/dev/null|awk '/primary/ {for(i=1;i<=NF;i++) if($i ~ /^[0-9]+x[0-9]+/) {split($i,a,"+"); print a[1]; exit}}')"
 fi
 
-if [ "${SW_USE_WAYLAND}" == 1 ]; then
-    if [[ "${XDG_SESSION_TYPE}" == "wayland" && -f "${WINEDIR}/lib/wine/x86_64-windows/winewayland.drv" ]]; then
-        export WINE_USE_WAYLAND=1
-        export WINE_WAYLAND_HACKS=1
-        try_winedlloverride_update "winex11.drv=d;winewayland.drv=b"
-        print_info "wine wayland supported"
+if [[ "${SW_USE_WAYLAND}" == 1 ]]; then
+    if [[ -n "${WAYLAND_DISPLAY}" && ( -f "${WINEDIR}/lib/wine/x86_64-windows/winewayland.drv" || -f "${WINEDIR}/lib64/wine/x86_64-windows/winewayland.drv" ) ]]; then
+
+        [[ "${SW_USE_OPENGL}" == 1 ]] && export WINE_USE_EGL=1
+
+        export WINE_GRAPHICS_DRIVER="wayland"
+        export WINE_DISABLE_FULLSCREEN_HACK=1
+        export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
+        export WINE_MOVE_HACK=1
+        export SW_USE_XALIA=0
+        export PROTON_USE_XALIA=0
+        export WAYLANDDRV_COMPOSITE_OWNED_WINDOWS=0
+
+        if [[ -d "${WINEDIR}/share/X11/locale" ]]; then
+            export XLOCALEDIR="${XLOCALEDIR:-${WINEDIR}/share/X11/locale}"
+        fi
+
+        if [[ -d "${WINEDIR}/share/hdr-colorspace/explicit_layer.d" && "${DISABLE_WINE_HDR_COLORSPACE_LAYER:-0}" != "1" ]]; then
+            export VK_ADD_LAYER_PATH="${VK_ADD_LAYER_PATH:+${VK_ADD_LAYER_PATH}:}${WINEDIR}/share/hdr-colorspace/explicit_layer.d"
+
+            [[ -n "${VK_LAYER_PATH}" ]] && \
+                export VK_LAYER_PATH="${VK_LAYER_PATH}:${WINEDIR}/share/hdr-colorspace/explicit_layer.d"
+
+            export WINE_HDR_COLORSPACE_LAYER=1
+        fi
+
+        if [[ "${LD_PRELOAD}:${WINE_LD_PRELOAD}" == *"gameoverlayrenderer.so"* && -d "${WINEDIR}/share/steam-overlay-wayland/implicit_layer.d" ]]; then
+            export WINE_WAYLAND_STEAM_OVERLAY_LAYER=1
+            export VK_IMPLICIT_LAYER_PATH="${VK_IMPLICIT_LAYER_PATH:+${VK_IMPLICIT_LAYER_PATH}:}${WINEDIR}/share/steam-overlay-wayland/implicit_layer.d"
+        fi
+
+        if [[ "${PROTON_NO_STEAMINPUT:-1}" == "1" ]]; then
+            export PROTON_NO_STEAMINPUT=1
+            unset SDL_GAMECONTROLLER_IGNORE_DEVICES \
+            SteamVirtualGamepadInfo \
+            SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD
+        fi
+
+        try_winedlloverride_update "winewayland.drv=b"
+        print_info "Wine wayland supported"
     else
-        unset WINE_USE_WAYLAND WINE_WAYLAND_HACKS
+        unset WINE_MOVE_HACK WINE_DISABLE_FULLSCREEN_HACK \
+        WINE_DISABLE_VULKAN_FULLSCREEN_HACK WINE_GRAPHICS_DRIVER \
+        WINE_USE_EGL WINE_HDR_COLORSPACE_LAYER WINE_WAYLAND_STEAM_OVERLAY_LAYER \
+        WAYLANDDRV_COMPOSITE_OWNED_WINDOWS
     fi
 else
-    unset WINE_USE_WAYLAND WINE_WAYLAND_HACKS
+    unset WINE_MOVE_HACK WINE_DISABLE_FULLSCREEN_HACK \
+    WINE_DISABLE_VULKAN_FULLSCREEN_HACK WINE_GRAPHICS_DRIVER \
+    WINE_USE_EGL WINE_HDR_COLORSPACE_LAYER WINE_WAYLAND_STEAM_OVERLAY_LAYER \
+    WAYLANDDRV_COMPOSITE_OWNED_WINDOWS
 fi
 
-if [ "${SW_USE_NTSYNC}" == 1 ]; then
-    export WINENTSYNC=1
+if [[ "${SW_USE_XALIA:-1}" != 0 && -f "${WINEDIR}/share/xalia/xalia.exe" ]]; then
+    export PROTON_USE_XALIA=1
+    print_info "Xalia is enabled for all Games"
 else
-    unset WINENTSYNC
+    export PROTON_USE_XALIA=0
+    print_info "Xalia is disabled"
 fi
 
-if [ "${SW_USE_FSYNC}" == 1 ]; then
+if [[ "${SW_USE_NTSYNC}" == 1 && -c /dev/ntsync ]]; then
+    export PROTON_NO_FSYNC=1
+    export PROTON_NO_ESYNC=1
+    export WINENTSYNC=1
+    print_info "Wine ntsync supported"
+elif [[ "${SW_USE_FSYNC}" == 1 ]]; then
+    export PROTON_NO_NTSYNC=1
+    export PROTON_NO_ESYNC=1
     export WINEFSYNC=1
     export WINEFSYNC_FUTEX2=1
-else
-    unset WINEFSYNC WINEFSYNC_FUTEX2
-fi
-
-if [ "${SW_USE_ESYNC}" == 1 ]; then
+    print_info "Wine fsync supported"
+elif [[ "${SW_USE_ESYNC}" == 1 && "${SW_SYS_ULIMIT:-0}" -ge 524288 ]]; then
+    export PROTON_NO_NTSYNC=1
+    export PROTON_NO_FSYNC=1
     export WINEESYNC=1
+    print_info "Wine esync supported"
 else
-    unset WINEESYNC
+    export PROTON_NO_NTSYNC=1
+    export PROTON_NO_FSYNC=1
+    export PROTON_NO_ESYNC=1
+    unset WINENTSYNC WINEFSYNC WINEFSYNC_FUTEX2 WINEESYNC
+    print_info "Wine synchronization is disabled"
 fi
 
 if [ "${SW_USE_OLD_GL_STRING}" == 1 ]; then
@@ -1090,7 +1102,7 @@ else
 fi
 
 if [ "${SW_USE_DLSS}" == 1 ]; then
-    if [[ "$(lspci | { grep -o 'RTX'; })" && "$(lsmod | { grep 'nvidia'; })" ]]; then
+    if lspci | grep -iq 'rtx' && lsmod | grep -qw 'nvidia'; then
         export DXVK_NVAPIHACK=0
         export DXVK_ENABLE_NVAPI=1
         export SW_USE_NVAPI_DISABLE=0
@@ -1111,7 +1123,7 @@ fi
 if [ "${SW_USE_NVAPI_DISABLE}" == 1 ]; then
     try_winedlloverride_update "nvapi,nvapi64,nvcuda,nvcuvid,nvencodeapi,nvencodeapi64=d"
 else
-    if [ "$(lspci| { grep -o NVIDIA; })" ]; then
+    if lspci | grep -iq "nvidia"; then
         if [ -d "${WINEDIR}/lib64" ]; then
             [ -f "${WINEDIR}/lib/wine/nvapi/nvapi.dll" ] && \
                 try_copy "${WINEDIR}/lib/wine/nvapi/nvapi.dll" "${WINEPREFIX}/drive_c/windows/syswow64"
@@ -1136,7 +1148,11 @@ if [ "${SW_USE_WINEDBG_DISABLE}" == 1 ]; then
 fi
 
 if [ "${SW_USE_LARGE_ADDRESS_AWARE}" == 1 ]; then
-    export WINE_LARGE_ADDRESS_AWARE=1
+    if [ "${SW_GAME_ARCH}" == "PE32" ]; then
+        export WINE_LARGE_ADDRESS_AWARE=1
+    else
+        unset WINE_LARGE_ADDRESS_AWARE
+    fi
 else
     unset WINE_LARGE_ADDRESS_AWARE
 fi
@@ -1161,7 +1177,7 @@ fi
 
 if [ "${SW_USE_DXVK_HUD}" == 1 ]; then
     export DXVK_FRAME_RATE="${SW_USE_FPS_LIMIT}"
-    export DXVK_HUD="devinfo,fps,version,api,scale=0.9"
+    export DXVK_HUD="compiler,devinfo,fps,version,api,scale=0.9"
 fi
 
 if [ "${SW_USE_ENABLE_VKBASALT}" == 1 ]; then
@@ -1170,9 +1186,9 @@ if [ "${SW_USE_ENABLE_VKBASALT}" == 1 ]; then
     export VKBASALT_LOG_FILE="${START_WINE_PATH}/data/tmp/logs/vkBasalt.log"
     export VKBASALT_CONFIG_FILE="${START_WINE_PATH}/data/tools/utils/config/vkBasalt.conf"
 
-    if [ -f "${START_WINE_PATH}/data/tools/utils/config/vkBasalt.conf" ]; then
-        sed -ri "s/effects = .*/effects = ${SW_USE_VKBASALT_EFFECTS}/g" "${START_WINE_PATH}/data/tools/utils/config/vkBasalt.conf"
-        sed -ri "s/casSharpness .*/casSharpness = ${SW_USE_VKBASALT_CAS}/g" "${START_WINE_PATH}/data/tools/utils/config/vkBasalt.conf"
+    if [ -f "${VKBASALT_CONFIG_FILE}" ]; then
+        sed -ri "s/effects = .*/effects = ${SW_USE_VKBASALT_EFFECTS}/g" "${VKBASALT_CONFIG_FILE}"
+        sed -ri "s/casSharpness .*/casSharpness = ${SW_USE_VKBASALT_CAS}/g" "${VKBASALT_CONFIG_FILE}"
     fi
 fi
 
@@ -1181,22 +1197,39 @@ if [ "${SW_USE_FSR}" == 1 ]; then
     export WINE_FULLSCREEN_FSR_STRENGTH=3
     export WINE_FULLSCREEN_INTEGER_SCALING=0
     export FULLSCREEN_PRESERVE_WINDOW_SIZE=1
+    export WINE_FULLSCREEN_PRESERVE_WINDOW_SIZE=1
+    export WINE_DISABLE_VULKAN_FULLSCREEN_HACK=0
     export WINE_FULLSCREEN_FSR_MODE="${SW_USE_FSR_MODE}"
 else
     unset WINE_FULLSCREEN_FSR WINE_FULLSCREEN_FSR_STRENGTH \
-    WINE_FULLSCREEN_INTEGER_SCALING WINE_FULLSCREEN_FSR_MODE \
-    WINE_FULLSCREEN_FAKE_CURRENT_RES
+        WINE_FULLSCREEN_INTEGER_SCALING WINE_FULLSCREEN_FSR_MODE \
+        WINE_FULLSCREEN_FAKE_CURRENT_RES FULLSCREEN_PRESERVE_WINDOW_SIZE \
+        WINE_FULLSCREEN_PRESERVE_WINDOW_SIZE
 fi
 
 if [ "${SW_USE_HDR}" == 1 ]; then
     export DXVK_HDR=1
+    unset DXVK_NO_HDR
+
+    if [[ "${WINE_GRAPHICS_DRIVER}" == "wayland" ]]; then
+        export WAYLANDDRV_FORCE_HDR=1
+    else
+        unset WAYLANDDRV_FORCE_HDR
+    fi
 else
-    unset DXVK_HDR
+    export DXVK_HDR=0
+    export DXVK_NO_HDR=1
+    unset WAYLANDDRV_FORCE_HDR
 fi
 
-if [ "${SW_USE_DRI_PRIME}" == 1 ]; then
-    export DRI_PRIME=1
-    export __NV_PRIME_RENDER_OFFLOAD=1
+if [[ "${SW_USE_DRI_PRIME}" == 1 ]]; then
+    if [[ -d /proc/driver/nvidia ]] || lsmod | grep -q "^nvidia " ; then
+        export __NV_PRIME_RENDER_OFFLOAD=1
+        export __GLX_VENDOR_LIBRARY_NAME=nvidia
+        export __VK_LAYER_NV_optimus=NVIDIA_only
+    else
+        export DRI_PRIME=1
+    fi
 fi
 
 if [ "${SW_USE_WINE_MONO}" == 1 ]; then
@@ -1218,9 +1251,11 @@ else
     unset PROTON_EAC_RUNTIME
 fi
 
-if [ "${SW_USE_VSYNC_DISABLE}" == 1 ]; then
+if [[ "${SW_USE_VSYNC_DISABLE}" == 1 ]]; then
     export vblank_mode=0
     export __GL_SYNC_TO_VBLANK=0
+    export MESA_VK_WSI_PRESENT_MODE=immediate
+    export DXVK_CONFIG="${DXVK_CONFIG:+$DXVK_CONFIG; }dxgi.syncInterval = 0; d3d9.presentInterval = 0"
 fi
 
 if [ "${SW_USE_HIDE_NVIDIA_GPU}" == 1 ]; then
@@ -1239,27 +1274,40 @@ if [ "${SW_USE_DGVOODOO2}" == 1 ]; then
 fi
 
 if [ "${SW_USE_SHADER_CACHE}" == 1 ]; then
-    export __GL_SHADER_DISK_CACHE=1
-    export __GL_SHADER_DISK_CACHE_SIZE="10737418240"
+    if lspci | grep -iq "nvidia"; then
+        SHADER_CACHE_DIR="$HOME/.cache/nvidia_shader_cache_sf/${SW_GAME_NAME}"
 
-    export MESA_DISK_CACHE_SINGLE_FILE=1
-    export MESA_SHADER_CACHE_SIZE="10737418240"
+        [ "${SW_GAME_NAME}" != "StartWine" ] && \
+            try_create_dir "$SHADER_CACHE_DIR"
+
+        export __GL_SHADER_DISK_CACHE=1
+        export __GL_SHADER_DISK_CACHE_SIZE="10737418240"
+        export __GL_SHADER_DISK_CACHE_PATH="$SHADER_CACHE_DIR"
+    else
+        SHADER_CACHE_DIR="${HOME}/.cache/mesa_shader_cache_sf/${SW_GAME_NAME}"
+
+        [ "${SW_GAME_NAME}" != "StartWine" ] && \
+            try_create_dir "$SHADER_CACHE_DIR"
+
+        export MESA_DISK_CACHE_SINGLE_FILE=1
+        export MESA_SHADER_CACHE_DIR="$SHADER_CACHE_DIR"
+    fi
 else
     export __GL_SHADER_DISK_CACHE=0
     export MESA_SHADER_CACHE_DISABLE=1
     unset __GL_SHADER_DISK_CACHE_SIZE __GL_SHADER_DISK_CACHE_PATH \
-    MESA_DISK_CACHE_SINGLE_FILE MESA_SHADER_CACHE_SIZE MESA_SHADER_CACHE_DIR
+    MESA_DISK_CACHE_SINGLE_FILE MESA_SHADER_CACHE_DIR
 fi
 
 ###############################   OVERRIDE DLL   ###############################
+
+try_winedlloverride_update "dotnetfx35.exe,dotnetfx35setup.exe=b,n"
 
 try_winedlloverride_update "lsteamclient,winemenubuilder.exe,winebth.sys=d"
 
 try_winedlloverride_update "steam_api,steam_api64,steamclient,steamclient64,winhttp,winmm=n,b"
 
 #try_winedlloverride_update "steam_api,steam_api64,steamclient,steamclient64,winhttp,winmm,icuuc68,icuin68,icudt68=n,b"
-
-try_winedlloverride_update "dotnetfx35.exe,dotnetfx35setup.exe=b,n"
 
 #try_winedlloverride_update "GameOverlayRenderer64,GameOverlayRenderer,SteamOverlayVulkanLayer64,SteamOverlayVulkanLayer=d"
 
@@ -1282,7 +1330,7 @@ if [ ! -d "${START_WINE_PATH}/data/tools/vulkan/dxvk-${DXVK_VER}/x64" ]; then
         "https://github.com/doitsujin/dxvk/releases/download/v${DXVK_VER}/dxvk-${DXVK_VER}.tar.gz"
     )
 
-    sw_check_url
+    try_check_url
 
     if [ "${SW_SILENT_DL}" == 1 ]; then
         if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/dxvk-${DXVK_VER}.tar.gz"; then
@@ -1312,7 +1360,7 @@ if [ ! -d "${START_WINE_PATH}/data/tools/vulkan/vkd3d-proton-${VKD3D_VER}/x64" ]
         "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v${VKD3D_VER}/vkd3d-proton-${VKD3D_VER}.tar.zst"
     )
 
-    sw_check_url
+    try_check_url
 
     if [ "${SW_SILENT_DL}" == 1 ]; then
         if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/vkd3d-proton-${VKD3D_VER}.tar.zst"; then
@@ -1348,7 +1396,7 @@ if [ ! -f "${START_WINE_PATH}/data/tools/utils/config/dxvk.conf" ]; then
         "https://github.com/RusNor/Utils-data/releases/download/utils/utils.tar.xz"
     )
 
-    sw_check_url
+    try_check_url
 
     if [ "${SW_SILENT_DL}" == 1 ]; then
         if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/utils.tar.xz"; then
@@ -1378,7 +1426,7 @@ if [ ! -f "${START_WINE_PATH}/data/pfx_backup/pfx_default.iso" ]; then
         "https://github.com/RusNor/pfx_backup/releases/download/pfx_default/pfx_default.iso"
     )
 
-    sw_check_url
+    try_check_url
 
     if [ "${SW_SILENT_DL}" == 1 ]; then
         if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/pfx_backup/pfx_default.iso"; then
@@ -1424,8 +1472,11 @@ create_backup() {
 RUN_VULKAN () {
 
     try_fix_pfx
-    sw_win_ver
-#    try_wine_dpi
+    try_win_ver
+
+    SW_DPI_MODE=96
+    try_wine_dpi
+
     try_link_d3d_plugins
 
     [ -n "${SW_USE_LANG_MODE}" ] && export LANG="${SW_USE_LANG_MODE}"
@@ -1454,8 +1505,6 @@ RUN_VULKAN () {
     fi
 
     if [ "${SW_USE_OPENGL}" == 1 ]; then
-
-        unset VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
 
         for wine_build_dll in d3d12 d3d11 d3d10 d3d10core d3d10_1 d3d9 d3d8 dxgi ; do
             if [ -d "${WINEDIR}/lib64" ]; then
@@ -1555,7 +1604,39 @@ RUN_VULKAN () {
             unset DXVK_DEBUG
 
             export VKD3D_SHADER_CACHE_PATH="${START_WINE_PATH}/data/tmp/vulkan_shader_cache/${SW_GAME_NAME}"
-            export VKD3D_FEATURE_LEVEL="12_0"
+
+            GPU_INFO=$(lspci -vnn | grep -iE "VGA|3D" | grep -v "Integrated" | head -n 1)
+            [ -z "$GPU_INFO" ] && GPU_INFO=$(lspci -vnn | grep -iE "VGA|3D" | head -n 1)
+
+            if echo "$GPU_INFO" | grep -qi "NVIDIA"; then
+                if echo "$GPU_INFO" | grep -qiE "RTX (20|30|40|50)|GTX 16"; then
+                    export FEATURE_LEVEL="12_2"
+                elif echo "$GPU_INFO" | grep -qiE "GTX (9|10)"; then
+                    export FEATURE_LEVEL="12_1"
+                else
+                    export FEATURE_LEVEL="12_0"
+                fi
+            elif echo "$GPU_INFO" | grep -qi "AMD"; then
+                if echo "$GPU_INFO" | grep -qiE "RX (6|7)"; then
+                    export FEATURE_LEVEL="12_2"
+                elif echo "$GPU_INFO" | grep -qiE "RX (4|5)|Vega|Lucienne"; then
+                    export FEATURE_LEVEL="12_1"
+                else
+                    export FEATURE_LEVEL="12_0"
+                fi
+            elif echo "$GPU_INFO" | grep -qi "Intel"; then
+                if echo "$GPU_INFO" | grep -qi "Arc"; then
+                    export FEATURE_LEVEL="12_2"
+                else
+                    export FEATURE_LEVEL="12_1"
+                fi
+            else
+                export FEATURE_LEVEL="12_0"
+            fi
+
+            print_info "VKD3D FEATURE LEVEL=$FEATURE_LEVEL"
+
+            export VKD3D_FEATURE_LEVEL="${FEATURE_LEVEL}"
             export VKD3D_SHADER_DEBUG="none"
             export VKD3D_DEBUG="none"
         else
@@ -1659,6 +1740,7 @@ ADD_SHORTCUT_TO_MENU () {
             echo "Exec=env \"${SW_RUN_RUNIMAGE}\" \"${SW_GAME_EXE}\" --run"
             echo "Type=Application"
             echo "Categories=Game;"
+            echo "StartupWMClass=${CUSTOME_GAME_NAME}"
             echo "Icon=${SW_ICON_PATH}"
         } > "${HOME}/.local/share/applications/${CUSTOME_GAME_NAME}.desktop"
         chmod +x "${HOME}/.local/share/applications/${CUSTOME_GAME_NAME}.desktop"
@@ -1681,6 +1763,7 @@ ADD_SHORTCUT_TO_DESKTOP () {
             echo "Exec=env \"${SW_RUN_RUNIMAGE}\" \"${SW_GAME_EXE}\" --run"
             echo "Type=Application"
             echo "Categories=Game;"
+            echo "StartupWMClass=${CUSTOME_GAME_NAME}"
             echo "Icon=${SW_ICON_PATH}"
         } > "${SW_DESKTOP_DIR}/${CUSTOME_GAME_NAME}.desktop"
         chmod +x "${SW_DESKTOP_DIR}/${CUSTOME_GAME_NAME}.desktop"
@@ -1861,41 +1944,57 @@ SW_APP_SAVES_RESTORE () {
 WINECFG () {
 
     try_fix_pfx
-    sw_win_ver
-#    try_wine_dpi
+    try_win_ver
+    try_wine_dpi
 
     "${WINELOADER}" winecfg
+    "${WINESERVER}" -w
+
+    SW_DPI_MODE=96
+    try_wine_dpi
 
 }
 
 WINECONSOLE () {
 
     try_fix_pfx
-    sw_win_ver
-#    try_wine_dpi
+    try_win_ver
+    try_wine_dpi
 
     cd "${WINEPREFIX}/drive_c" || exit 0
     "${WINELOADER}" wineconsole
+    "${WINESERVER}" -w
+
+    SW_DPI_MODE=96
+    try_wine_dpi
 
 }
 
 REGEDIT () {
 
     try_fix_pfx
-    sw_win_ver
-#    try_wine_dpi
+    try_win_ver
+    try_wine_dpi
 
     "${WINELOADER}" regedit
+    "${WINESERVER}" -w
+
+    SW_DPI_MODE=96
+    try_wine_dpi
 
 }
 
 WINEFILE () {
 
     try_fix_pfx
-    sw_win_ver
-#    try_wine_dpi
+    try_win_ver
+    try_wine_dpi
 
     "${WINELOADER}" explorer "${WINEPREFIX}/drive_c"
+    "${WINESERVER}" -w
+
+    SW_DPI_MODE=96
+    try_wine_dpi
 
 }
 
@@ -1907,34 +2006,50 @@ UNINSTALLER () {
         . "${START_WINE_PATH}/data/scripts/sw_make_def_iso"
     else
         try_fix_pfx
-        sw_win_ver
-#        try_wine_dpi
+        try_win_ver
+        try_wine_dpi
 
         cd "${WINEPREFIX}/drive_c" || exit 0
         "${WINELOADER}" uninstaller
+        "${WINESERVER}" -w
+
+        SW_DPI_MODE=96
+        try_wine_dpi
     fi
+
+}
+
+CONTROL () {
+
+    try_fix_pfx
+    try_win_ver
+    try_wine_dpi
+
+    "${WINELOADER}" control joy.cpl
+    "${WINESERVER}" -w
+
+    SW_DPI_MODE=96
+    try_wine_dpi
 
 }
 
 SW_WINETRICKS () {
 
-    unset VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
-
     try_remove "${START_WINE_PATH}/data/scripts/winetricks"
 
     export FTP_URL="https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
 
-    sw_check_url
+    try_check_url
 
     "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/scripts/winetricks"
     chmod +x "${START_WINE_PATH}/data/scripts/winetricks"
 
     try_fix_pfx
-    sw_win_ver
+    try_win_ver
 
     export WINE="${WINELOADER}"
 
-    "${START_WINE_PATH}/data/scripts/winetricks" -q -f ${DLL} || libraries_init_error
+    "${START_WINE_PATH}/data/scripts/winetricks" -q ${DLL} || libraries_init_error
     "${WINESERVER}" -w
 
     if [ "${INSTALL_OK}" == 1 ]; then
@@ -2028,7 +2143,7 @@ WINE_1 () {
             "https://github.com/Kron4ek/Wine-Builds/releases/download/${STAG_VER}/wine-${STAG_VER}-staging-amd64.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         try_remove "${START_WINE_PATH}/data/wine/wine-${STAG_VER}-staging-amd64"
         try_remove "${START_WINE_PATH}/data/tmp/wine-${STAG_VER}-staging-amd64.tar.xz"
@@ -2070,7 +2185,7 @@ WINE_2 () {
             "https://github.com/RusNor/Wine-Steam-Proton/releases/download/steam-proton-${SP_VER}/steam-proton-${SP_VER}.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         try_remove "${START_WINE_PATH}/data/wine/steam-proton-${SP_VER}"
         try_remove "${START_WINE_PATH}/data/tmp/steam-proton-${SP_VER}.tar.xz"
@@ -2123,10 +2238,11 @@ WINE_3 () {
             "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton${GE_VER}/GE-Proton${GE_VER}.tar.gz"
         )
 
-        sw_check_url
+        try_check_url
 
         try_remove "${START_WINE_PATH}/data/wine/GE-Proton${GE_VER}"
         try_remove "${START_WINE_PATH}/data/tmp/GE-Proton${GE_VER}.tar.gz"
+        try_rm_broken_link "${HOME}/.steam/root/compatibilitytools.d" &>/dev/null
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/GE-Proton${GE_VER}.tar.gz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/GE-Proton${GE_VER}.tar.gz" "${START_WINE_PATH}/data/wine"
@@ -2137,7 +2253,6 @@ WINE_3 () {
 
             try_remove "${START_WINE_PATH}/data/tmp/GE-Proton${GE_VER}.tar.gz"
             try_remove "${START_WINE_PATH}/data/wine/GE-Proton${GE_VER}/bin/cabextract"
-            echo "GE-${GE_VER}" > "${START_WINE_PATH}/data/wine/GE-Proton${GE_VER}/version"
 
             [ ! -d "${HOME}/.steam/root/compatibilitytools.d/GE-Proton${GE_VER}" ] && \
                 try_link "${START_WINE_PATH}/data/wine/GE-Proton${GE_VER}" "${HOME}/.steam/root/compatibilitytools.d/GE-Proton${GE_VER}"
@@ -2172,7 +2287,7 @@ WINE_4 () {
             "https://github.com/Kron4ek/Wine-Builds/releases/download/${STAG_VER}/wine-${STAG_VER}-staging-tkg-amd64.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         try_remove "${START_WINE_PATH}/data/wine/wine-${STAG_VER}-staging-tkg-amd64"
         try_remove "${START_WINE_PATH}/data/tmp/wine-${STAG_VER}-staging-tkg-amd64.tar.xz"
@@ -2213,10 +2328,11 @@ WINE_5 () {
             "https://github.com/Etaash-mathamsetty/Proton/releases/download/EM-${EM_VER}/proton-EM-${EM_VER}.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         try_remove "${START_WINE_PATH}/data/wine/proton-EM-${EM_VER}"
         try_remove "${START_WINE_PATH}/data/tmp/proton-EM-${EM_VER}.tar.xz"
+        try_rm_broken_link "${HOME}/.steam/root/compatibilitytools.d" &>/dev/null
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/proton-EM-${EM_VER}.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/proton-EM-${EM_VER}.tar.xz" "${START_WINE_PATH}/data/wine"
@@ -2227,7 +2343,6 @@ WINE_5 () {
 
             try_remove "${START_WINE_PATH}/data/tmp/proton-EM-${EM_VER}.tar.xz"
             try_remove "${START_WINE_PATH}/data/wine/proton-EM-${EM_VER}/bin/cabextract"
-            echo "EM-${EM_VER}" > "${START_WINE_PATH}/data/wine/proton-EM-${EM_VER}/version"
 
             [ ! -d "${HOME}/.steam/root/compatibilitytools.d/proton-EM-${EM_VER}" ] && \
                 try_link "${START_WINE_PATH}/data/wine/proton-EM-${EM_VER}" "${HOME}/.steam/root/compatibilitytools.d/proton-EM-${EM_VER}"
@@ -2328,7 +2443,7 @@ INSTALL_BATTLE_NET () {
 
     if [ ! -f "${START_WINE_PATH}/data/pfx/pfx_Battle.net_Launcher/drive_c/Program Files (x86)/Battle.net/Battle.net Launcher.exe" ]; then
 
-        GE_VER="10-25"
+        GE_VER="11-20"
         WINE_OK=1
         WINE_3
 
@@ -2347,7 +2462,7 @@ INSTALL_BATTLE_NET () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Battle.net/Battle.net.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Battle.net.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Battle.net.tar.xz" "${WINEPREFIX}/drive_c/Program Files (x86)"
@@ -2359,7 +2474,7 @@ INSTALL_BATTLE_NET () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Battle_Net.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Battle_Net.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2396,7 +2511,7 @@ INSTALL_EPIC_GAMES () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/EpicGames/EpicGames.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/EpicGames.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/EpicGames.tar.xz" "${WINEPREFIX}/drive_c/Program Files"
@@ -2408,7 +2523,7 @@ INSTALL_EPIC_GAMES () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Epic_Games.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Epic_Games.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2445,7 +2560,7 @@ INSTALL_EVE () {
             "https://launcher.ccpgames.com/eve-online/release/win32/x64/eve-online-latest+Setup.exe"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${WINEPREFIX}/drive_c/CCP/eve-online.exe"; then
 
@@ -2455,7 +2570,7 @@ INSTALL_EVE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Eve.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Eve.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2492,7 +2607,7 @@ INSTALL_GAME_CENTER () {
             "https://static.gc.vkplay.ru/VKPlayLoader.exe"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${WINEPREFIX}/drive_c/VK Play/VKPlay.exe"; then
 
@@ -2502,7 +2617,7 @@ INSTALL_GAME_CENTER () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Game_Center.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Game_Center.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2534,7 +2649,7 @@ INSTALL_GALAXY () {
             "https://content-system.gog.com/open_link/download?path=/open/galaxy/client/${GOG_VER}/setup_galaxy_${GOG_VER}.exe"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/setup_galaxy_${GOG_VER}.exe"; then
 
@@ -2557,7 +2672,7 @@ INSTALL_GALAXY () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Galaxy.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Galaxy.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2585,7 +2700,7 @@ INSTALL_RIOT_GAMES () {
                 "https://github.com/GloriousEggroll/wine-ge-custom/releases/download/GE-Proton${LUTRIS_GE_VER}/wine-lutris-GE-Proton${LUTRIS_GE_VER}-x86_64.tar.xz"
             )
 
-            sw_check_url
+            try_check_url
 
             if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/wine-lutris-GE-Proton${LUTRIS_GE_VER}-x86_64.tar.xz"; then
                 "$CRIER" --tar "${START_WINE_PATH}/data/tmp/wine-lutris-GE-Proton${LUTRIS_GE_VER}-x86_64.tar.xz" "${START_WINE_PATH}/data/wine"
@@ -2613,7 +2728,7 @@ INSTALL_RIOT_GAMES () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/RiotGames/RiotGames.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/RiotGames.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/RiotGames.tar.xz" "${WINEPREFIX}/drive_c"
@@ -2625,7 +2740,7 @@ INSTALL_RIOT_GAMES () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Riot_Games.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Riot_Games.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2651,7 +2766,7 @@ INSTALL_EA () {
             "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller.exe"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/EAappInstaller.exe"; then
 
@@ -2677,7 +2792,7 @@ INSTALL_EA () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/EA.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/EA.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2714,7 +2829,7 @@ INSTALL_ROCKSTAR_GAMES () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/RockstarGames/RockstarGames.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/RockstarGames.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/RockstarGames.tar.xz" "${WINEPREFIX}/drive_c/Program Files"
@@ -2726,7 +2841,7 @@ INSTALL_ROCKSTAR_GAMES () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Rockstar_Games.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Rockstar_Games.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2769,7 +2884,7 @@ INSTALL_STEAM () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Steam/Steam.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Steam.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Steam.tar.xz" "${WINEPREFIX}/drive_c/Program Files (x86)"
@@ -2781,7 +2896,7 @@ INSTALL_STEAM () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Steam.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Steam.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2818,7 +2933,7 @@ INSTALL_UBISOFT_CONNECT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Ubisoft/Ubisoft.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Ubisoft.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Ubisoft.tar.xz" "${WINEPREFIX}/drive_c/Program Files (x86)"
@@ -2830,7 +2945,7 @@ INSTALL_UBISOFT_CONNECT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Ubisoft_Connect.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Ubisoft_Connect.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2867,7 +2982,7 @@ INSTALL_WARGAMING () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Wargaming.net/Wargaming.net.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Wargaming.net.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Wargaming.net.tar.xz" "${WINEPREFIX}/drive_c/ProgramData"
@@ -2879,7 +2994,7 @@ INSTALL_WARGAMING () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Wargaming.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Wargaming.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2901,11 +3016,14 @@ INSTALL_ZONA () {
         WINE_OK=1
         WINE_3
 
+#       https://install4.zonastat.com/ZonaSetup.exe?ref=https%3A//www.google.com/&arch=32    32bit
+#       https://install4.zonastat.com/ZonaSetup.exe?ref=https%3A//www.google.com/    64bit
+
         export FTP_URL=(
-            "https://dlf1.appzona.org/ZonaSetup[mpj07].exe"
+            "https://install4.zonastat.com/ZonaSetup.exe?ref=https%3A//www.google.com/&arch=32"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/ZonaSetup.exe"; then
 
@@ -2932,7 +3050,7 @@ INSTALL_ZONA () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Zona.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Zona.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -2950,7 +3068,7 @@ INSTALL_OSU () {
 
     if [ ! -f "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/osu!/osu!.exe" ]; then
 
-        GE_VER="8-32"
+        GE_VER="11-19"
         WINE_OK=1
         WINE_3
 
@@ -2968,13 +3086,11 @@ INSTALL_OSU () {
         "${WINELOADER}" wineboot || prefix_init_error
         "${WINESERVER}" -w
 
-        "${WINELOADER}" regedit "${START_WINE_PATH}/data/app_patches/Osu_patch.reg"
-
         export FTP_URL=(
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/osu/osu.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/osu.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/osu.tar.xz" "${WINEPREFIX}/drive_c"
@@ -2986,62 +3102,7 @@ INSTALL_OSU () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Osu.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Osu.jpg"
 
-            sw_shortcuts_autoinstall
-
-            if [ ! -d "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy" ]; then
-
-                export FTP_URL=(
-                    "https://github.com/openglfreak/winestreamproxy/releases/download/v2.0.3/winestreamproxy-2.0.3-amd64.tar.gz"
-                )
-
-                sw_check_url
-
-                if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/winestreamproxy-2.0.3-amd64.tar.gz"; then
-                    try_create_dir "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy"
-                    try_create_dir "${START_WINE_PATH}/data/tmp/winestreamproxy"
-                    "$CRIER" --tar "${START_WINE_PATH}/data/tmp/winestreamproxy-2.0.3-amd64.tar.gz" "${START_WINE_PATH}/data/tmp/winestreamproxy"
-
-                    try_copy "${START_WINE_PATH}/data/tmp/winestreamproxy/settings.conf" "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy"
-                    try_copy "${START_WINE_PATH}/data/tmp/winestreamproxy/winestreamproxy.exe" "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy"
-                    try_copy "${START_WINE_PATH}/data/tmp/winestreamproxy/winestreamproxy_unixlib.dll.so" "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy"
-
-                    try_remove "${START_WINE_PATH}/data/tmp/winestreamproxy-2.0.3-amd64.tar.gz"
-                    try_remove "${START_WINE_PATH}/data/tmp/winestreamproxy"
-
-                    export FTP_URL=(
-                        "https://github.com/openglfreak/osu-handler-wine/releases/download/v0.3.0/osu-handler-wine"
-                    )
-
-                    sw_check_url
-
-                    if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy/osu-handler-wine"; then
-                        chmod +x "${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy"
-
-                        if [ ! -f "/home/${USER}/.local/share/applications/Add-Osu-Plugin.desktop" ]; then
-                            {
-                                echo "[Desktop Entry]"
-                                echo "Name=Add-Osu-Plugin"
-                                echo "Exec=env \"${START_WINE_PATH}/data/pfx/pfx_osu!/drive_c/winestreamproxy/osu-handler-wine\" %F"
-                                echo "Comment=Osu Plugins"
-                                echo "Type=Application"
-                                echo "MimeType=osz;osk;"
-                                echo "Categories=Game"
-                                echo "NoDisplay=true"
-                                echo "Icon=${START_WINE_PATH}/data/img/app_icons/default/osu_osu_x256.png"
-                            } > "/home/${USER}/.local/share/applications/Add-Osu-Plugin.desktop"
-                            chmod +x "/home/${USER}/.local/share/applications/Add-Osu-Plugin.desktop"
-                        fi
-
-                        print_info "download osu-handler-wine done"
-                    else
-                        print_error "Failed to download"
-                        exit 1
-                    fi
-                else
-                    print_error "Failed to download"
-                    exit 1
-                fi
-            fi
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3078,7 +3139,7 @@ INSTALL_WORLD_OF_SEA_BATTLE () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/WorldOfSeaBattle/WorldOfSeaBattle.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/WorldOfSeaBattle.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/WorldOfSeaBattle.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3090,7 +3151,7 @@ INSTALL_WORLD_OF_SEA_BATTLE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/World_of_Sea_Battle.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/World_of_Sea_Battle.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3125,7 +3186,7 @@ INSTALL_CROSSOUT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/CrossOut/CrossOut.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/CrossOut.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/CrossOut.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3137,7 +3198,7 @@ INSTALL_CROSSOUT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Crossout.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Crossout.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3174,7 +3235,7 @@ INSTALL_CALIBER () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Caliber/Caliber.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Caliber.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Caliber.tar.xz" "${WINEPREFIX}/drive_c/Program Files (x86)"
@@ -3186,7 +3247,7 @@ INSTALL_CALIBER () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Caliber.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Caliber.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3223,7 +3284,7 @@ INSTALL_LESTA_GAMES () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Lesta/Lesta.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Lesta.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Lesta.tar.xz" "${WINEPREFIX}/drive_c/ProgramData"
@@ -3235,7 +3296,7 @@ INSTALL_LESTA_GAMES () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Lesta_Games.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Lesta_Games.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3270,7 +3331,7 @@ INSTALL_STALCRAFT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Stalcraft/Stalcraft.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Stalcraft.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Stalcraft.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3282,7 +3343,7 @@ INSTALL_STALCRAFT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Stalcraft.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Stalcraft.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3317,7 +3378,7 @@ INSTALL_LINEAGE () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/Lineage/Lineage.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/Lineage.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/Lineage.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3329,7 +3390,7 @@ INSTALL_LINEAGE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Lineage.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Lineage.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3367,7 +3428,7 @@ INSTALL_PLARIUM_PLAY () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/PlariumPlay/PlariumPlay.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/PlariumPlay.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/PlariumPlay.tar.xz" "${START_WINE_PATH}/data/app_saves/${USER}/AppData/Local"
@@ -3380,7 +3441,7 @@ INSTALL_PLARIUM_PLAY () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Plarium_Play.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Plarium_Play.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             export DLL="dotnet48"
             export INSTALL_OK=1
@@ -3418,7 +3479,7 @@ INSTALL_PATH_OF_EXILE () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/GrindingGearGames/GrindingGearGames.tar.xz"
             )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/GrindingGearGames.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/GrindingGearGames.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3430,7 +3491,7 @@ INSTALL_PATH_OF_EXILE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Path_of_Exile.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Path_of_Exile.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3467,7 +3528,7 @@ INSTALL_STALKER_ONLINE () {
             "https://huggingface.co/StartWine/sw_repo/resolve/main/Autoinstal-Launchers-Data/StalkerOnline.tar.xz?download=true"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/StalkerOnline.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/StalkerOnline.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3479,7 +3540,7 @@ INSTALL_STALKER_ONLINE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Stalker_Online.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Stalker_Online.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3514,7 +3575,7 @@ INSTALL_ANOMALY_ZONE () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/CybertimeGames/CybertimeGames.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/CybertimeGames.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/CybertimeGames.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3526,7 +3587,7 @@ INSTALL_ANOMALY_ZONE () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Anomaly_Zone.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Anomaly_Zone.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3563,7 +3624,7 @@ INSTALL_NINTENDO_SWITCH () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/yuzu/yuzu.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/yuzu.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/yuzu.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3575,7 +3636,7 @@ INSTALL_NINTENDO_SWITCH () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Nintendo_Switch.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Nintendo_Switch.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3613,7 +3674,7 @@ INSTALL_POPCOTIME () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/PopcoTime/PopcoTime.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/PopcoTime.tar.xz"; then
         "$CRIER" --tar "${START_WINE_PATH}/data/tmp/PopcoTime.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3625,7 +3686,7 @@ INSTALL_POPCOTIME () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Popcotime.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Popcotime.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3660,7 +3721,7 @@ INSTALL_GAMEXP () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/GameXPLauncher/GameXPLauncher.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/GameXPLauncher.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/GameXPLauncher.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3672,7 +3733,7 @@ INSTALL_GAMEXP () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/GameXP.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/GameXP.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3707,7 +3768,7 @@ INSTALL_RPG_CLUB () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/RPG-Club/RPG-Club.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/RPG-Club.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/RPG-Club.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3719,7 +3780,7 @@ INSTALL_RPG_CLUB () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/RPG_Club.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/RPG_Club.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3756,7 +3817,7 @@ INSTALL_GENSHIN_IMPACT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/HoYoPlay/HoYoPlay.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/HoYoPlay.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/HoYoPlay.tar.xz" "${WINEPREFIX}/drive_c/Program Files"
@@ -3768,7 +3829,7 @@ INSTALL_GENSHIN_IMPACT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Genshin_Impact.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Genshin_Impact.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3805,7 +3866,7 @@ INSTALL_LOST_LIGHT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/LostLight/LostLight.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/LostLight.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/LostLight.tar.xz" "${WINEPREFIX}/drive_c/Program Files (x86)"
@@ -3817,7 +3878,7 @@ INSTALL_LOST_LIGHT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/Lost_Light.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/Lost_Light.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else
@@ -3854,7 +3915,7 @@ INSTALL_RETROBAT () {
             "https://github.com/RusNor/Autoinstall-Launchers-Data/releases/download/RetroBat/RetroBat.tar.xz"
         )
 
-        sw_check_url
+        try_check_url
 
         if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/RetroBat.tar.xz"; then
             "$CRIER" --tar "${START_WINE_PATH}/data/tmp/RetroBat.tar.xz" "${WINEPREFIX}/drive_c"
@@ -3866,7 +3927,7 @@ INSTALL_RETROBAT () {
             export COPY_ICON_V="${START_WINE_PATH}/data/img/launcher_icons/vertical/RetroBat.jpg"
             export COPY_ICON_A="${START_WINE_PATH}/data/img/launcher_icons/artwork/RetroBat.jpg"
 
-            sw_shortcuts_autoinstall
+            try_shortcuts_autoinstall
 
             "$CRIER" -i "$(eval_gettext "Application installed successfully")"
         else

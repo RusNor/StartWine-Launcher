@@ -1,26 +1,22 @@
 #!/usr/bin/env bash
 
 clear
-unset VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
-
-# new или old
-export MAKE_PFX_ISO="new"
 
 # ge или em или ws
 export SW_MAKE_USE_WINE="ge"
 
 if [[ "${SW_MAKE_USE_WINE}" == "ge" ]]; then
-    GE_VER="10-34"
+    GE_VER="11-19"
     WINE_OK=1
     WINE_3
     USE_WINE_BUILD="GE-Proton${GE_VER}"
 elif [[ "${SW_MAKE_USE_WINE}" == "em" ]]; then
-    EM_VER="10.0-34"
+    EM_VER="10.0-37"
     WINE_OK=1
     WINE_5
     USE_WINE_BUILD="proton-EM-${EM_VER}"
 elif [[ "${SW_MAKE_USE_WINE}" == "ws" ]]; then
-    STAG_VER="11.10"
+    STAG_VER="11.23"
     WINE_OK=1
     WINE_1
     USE_WINE_BUILD="wine-${STAG_VER}-staging-amd64"
@@ -33,69 +29,104 @@ export WINEDIR="${START_WINE_PATH}/data/wine/${USE_WINE_BUILD}"
 export WINELOADER="${WINEDIR}/bin/wine"
 export WINESERVER="${WINEDIR}/bin/wineserver"
 export WINE="${WINELOADER}"
+export PROTON_USE_XALIA=0
 
-try_remove "${HOME}/.cache/winetricks"
 try_remove "${START_WINE_PATH}/data/pfx/pfx_default"
 try_remove "${START_WINE_PATH}/data/scripts/winetricks"
 try_remove "${START_WINE_PATH}/data/tmp/pfx_default.iso"
 
 export FTP_URL="https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"
-sw_check_url
+try_check_url
 
-if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/scripts/winetricks" ; then
+if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/scripts/winetricks" ; then
     chmod +x "${START_WINE_PATH}/data/scripts/winetricks"
 else
     print_warning "Ошибка загрузки winetricks"
-    return 1
+    exit 1
 fi
 
-if "${WINE}" wineboot -u ; then
-    if [ "${MAKE_PFX_ISO}" == "new" ]; then
-        echo "====================================================================="
-        echo "        НАСТРОЙКА ПРЕФИКСА ДЛЯ СОВРЕМЕННЫХ ИГР (64-бит)"
-        echo "====================================================================="
+echo "====================================================================="
+echo "                      СОЗДАНИЕ ПРЕФИКСА"
+echo "====================================================================="
 
-        "${START_WINE_PATH}/data/scripts/winetricks" -q -f corefonts lucida mfc120 mfc42 openal physx vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2022 nocrashdialog \
-        || print_warning "Ошибка создания modern префикса"
-        "${WINESERVER}" -w
+if "${WINE}" wineboot -i ; then
+    "${WINESERVER}" -w
+    print_info "Создание префикса успешно завершино"
+else
+    print_warning "Ошибка создания префикса"
+    exit 1
+fi
 
-#         Интегрируем библиотеки интерфейса и рантайма старых игр напрямую в систему чтобы они не конфликтовали с основным пакетом vcrun2022
-#        "${START_WINE_PATH}/data/scripts/winetricks" -q msvcirt || print_warning "Ошибка установки msvcirt"
-#        "${WINESERVER}" -w
-    elif [ "${MAKE_PFX_ISO}" == "old" ]; then
-         echo "====================================================================="
-         echo "         НАСТРОЙКА ПРЕФИКСА ДЛЯ СТАРЫХ ИГР (32-бит)"
-         echo "====================================================================="
+echo "====================================================================="
+echo "                      УСТАНАВКА ПАКЕТОВ"
+echo "====================================================================="
 
-        "${START_WINE_PATH}/data/scripts/winetricks" -q -f corefonts lucida mfc120 mfc42 msvcirt openal physx vb6run vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun6 nocrashdialog \
-        || print_warning "Ошибка создания legacy префикса"
-        "${WINESERVER}" -w
-    fi
+# for new games
+#   corefonts openal physx vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2026 nocrashdialog
 
+# for new games with the dotnet
+#   corefonts openal physx vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2026 dotnet20sp2 dotnet35sp1 dotnet48 dotnetdesktop6 dotnetdesktop8 dotnetdesktop9 nocrashdialog
+
+# for old games
+#   lucida corefonts msvcirt openal physx vb6run vcrun6sp6 vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 nocrashdialog
+
+# for old games with the dotnet
+#   lucida corefonts msvcirt openal physx vb6run vcrun6sp6 vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 dotnet20sp2 dotnet35sp1 nocrashdialog
+
+if "${START_WINE_PATH}/data/scripts/winetricks" -q corefonts openal physx vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2026 nocrashdialog ; then
+    "${WINESERVER}" -w
     "${WINE}" regedit "${START_WINE_PATH}/data/app_patches/make_def_iso_patch.reg"
     "${WINESERVER}" -w
+    print_info "Установка пакетов успешно завершино"
 else
-    print_warning "Ошибка создания предварительного префикса"
-    return 1
+    print_warning "Ошибка установки пакетов"
+    exit 1
 fi
 
-export FTP_URL="http://legionfonts.com/storage/archives/Segoe%20Script.zip"
-sw_check_url
+echo "====================================================================="
+echo "                      УСТАНАВКА SEGOE SCRIPT"
+echo "====================================================================="
 
-if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/SegoeScript.zip" ; then
-    if "$CRIER" --zip "${START_WINE_PATH}/data/tmp/SegoeScript.zip" "${START_WINE_PATH}/data/tmp" ; then
-        try_move "${START_WINE_PATH}/data/tmp/Segoe Script.ttf" "$WINEPREFIX/drive_c/windows/Fonts/segoe script.ttf"
-        try_remove "${START_WINE_PATH}/data/tmp/SegoeScript.zip"
+if [[ -f "${HOME}/.cache/winetricks/segoescript/SegoeScript.zip" ]]; then
+    if "$CRIER" --silent-zip "${HOME}/.cache/winetricks/segoescript/SegoeScript.zip" "${HOME}/.cache/winetricks/segoescript" ; then
+        try_move "${HOME}/.cache/winetricks/segoescript/Segoe Script.ttf" "$WINEPREFIX/drive_c/windows/Fonts/segoe script.ttf"
+        print_info "Установка segoescript успешно завершино"
     else
         print_warning "Ошибка распаковки SegoeScript.zip"
-        return 1
+        exit 1
     fi
 else
-    print_warning "Ошибка загрузки SegoeScript.zip"
-    return 1
+    export FTP_URL="http://legionfonts.com/storage/archives/Segoe%20Script.zip"
+    try_check_url
+
+    try_create_dir "${HOME}/.cache/winetricks/segoescript"
+
+    if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${HOME}/.cache/winetricks/segoescript/SegoeScript.zip" ; then
+        if "$CRIER" --silent-zip "${HOME}/.cache/winetricks/segoescript/SegoeScript.zip" "${HOME}/.cache/winetricks/segoescript" ; then
+            try_move "${HOME}/.cache/winetricks/segoescript/Segoe Script.ttf" "$WINEPREFIX/drive_c/windows/Fonts/segoe script.ttf"
+            print_info "Установка segoescript успешно завершино"
+        else
+            print_warning "Ошибка распаковки SegoeScript.zip"
+            exit 1
+        fi
+    else
+        print_warning "Ошибка загрузки SegoeScript.zip"
+        exit 1
+    fi
 fi
 
-cat > "${START_WINE_PATH}/data/tmp/klcp_basic_unattended.ini" <<_EOF_
+echo "====================================================================="
+echo "                      УСТАНАВКА K-LITE_CODEC_PACK"
+echo "====================================================================="
+
+# https://codecguide.com/download_kl.htm
+# 1815 old-ver
+# 1975 new-ver
+export CODEC_VER="1975"
+
+try_create_dir "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic"
+
+cat > "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/klcp_basic_unattended.ini" <<_EOF_
 [Setup]
 Group=K-Lite Codec Pack
 NoIcons=1
@@ -128,33 +159,39 @@ lang_set_preferred=1
 lang_autodetect=1
 _EOF_
 
-# https://codecguide.com/download_kl.htm
-export CODEC_VER="1975" # 1815 old-ver
-
-export FTP_URL=(
-    "https://files2.codecguide.com/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
-    "https://files3.codecguide.com/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
-)
-
-sw_check_url
-
-if "$CRIER" -d "${URL_DOWNLOAD}" "${START_WINE_PATH}/data/tmp/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" ; then
-    "${WINE}" "${START_WINE_PATH}/data/tmp/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" /verysilent /norestart /LoadInf="${START_WINE_PATH}/data/tmp/klcp_basic_unattended.ini"
+if [[ -f "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" ]]; then
+    "${WINE}" "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" /verysilent /norestart /LoadInf="${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/klcp_basic_unattended.ini"
     "${WINESERVER}" -w
+    print_info "Установка k-lite_codec_pack успешно завершино"
 else
-    print_warning "Ошибка загрузки K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
-    return 1
+    export FTP_URL=(
+        "https://files2.codecguide.com/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
+        "https://files3.codecguide.com/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
+    )
+    try_check_url
+
+    if "$CRIER" --silent-download "${URL_DOWNLOAD}" "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" ; then
+        "${WINE}" "${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe" /verysilent /norestart /LoadInf="${HOME}/.cache/winetricks/k-lite_codec_pack_${CODEC_VER}_basic/klcp_basic_unattended.ini"
+        "${WINESERVER}" -w
+        print_info "Установка k-lite_codec_pack успешно завершино"
+    else
+        print_warning "Ошибка загрузки K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
+        exit 1
+    fi
 fi
+
+#echo "====================================================================="
+#echo "                      УСТАНАВКА MICROSOFT EDGE WEB VIEW"
+#echo "====================================================================="
 
 # https://developer.microsoft.com/en-us/microsoft-edge/webview2/
 #export URL="https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/2e372271-55ba-41c0-89b9-dfc306dee437/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
-#"$CRIER" -d "${URL}" "${START_WINE_PATH}/data/tmp/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" && \
+#"$CRIER" --silent-download "${URL}" "${START_WINE_PATH}/data/tmp/MicrosoftEdgeWebView2RuntimeInstallerX64.exe" && \
 #"${WINE}" start.exe /exec "${START_WINE_PATH}/data/tmp/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
 #"${WINESERVER}" -w
 
 #try_remove "${START_WINE_PATH}/data/tmp/MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
-try_remove "${START_WINE_PATH}/data/tmp/K-Lite_Codec_Pack_${CODEC_VER}_Basic.exe"
-try_remove "${START_WINE_PATH}/data/tmp/klcp_basic_unattended.ini"
+try_remove "$WINEPREFIX/drive_c/Program Files/NVIDIA Corporation"
 try_remove "$WINEPREFIX/drive_c/windows/temp"
 try_create_dir "$WINEPREFIX/drive_c/windows/temp"
 try_remove "$WINEPREFIX/.update-timestamp"
@@ -163,10 +200,13 @@ try_remove "$WINEPREFIX/drive_c/users"
 try_remove "$WINEPREFIX/drive_c/windows/Fonts/corefonts.installed"
 try_remove "$WINEPREFIX/drive_c/ProgramData/Package Cache"
 
+"$CRIER" --edit "$WINEPREFIX/winetricks.log"
+
 if mksquashfs "${START_WINE_PATH}/data/pfx/pfx_default" "${START_WINE_PATH}/data/tmp/pfx_default.iso" -noappend -b 1M -comp zstd -Xcompression-level 1 ; then
     "$CRIER" -i "$(eval_gettext "Backup completed successfully")"
+    exit 0
 else
     print_warning "Ошибка создания pfx_default.iso"
-    return 1
+    exit 1
 fi
 

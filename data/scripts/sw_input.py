@@ -79,6 +79,9 @@ StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 #define ABS_TOOL_WIDTH  0x1c
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportAttributeAccessIssue=false
+
 import sys
 from sys import argv
 import time
@@ -744,8 +747,9 @@ class SwVirtualKeyboard(Gtk.Stack):
 
                 hbox.append(key_btn)
 
-    def on_key_pressed(self, _, keyval, _keycode, _state, widget):
+    def on_key_pressed(self, _, keyval, keycode, state, widget):
         """"""
+        _ = keycode, state
         focus_flow = None
         cur = 0
 
@@ -768,12 +772,10 @@ class SwVirtualKeyboard(Gtk.Stack):
                 self.ui.write(ecodes.EV_KEY, ecodes.ecodes['KEY_SPACE'], 0)
                 self.ui.syn()
 
-    # def on_key_released(self, handler, keyval, keycode, state, widget):
-    #     """"""
-
-    def on_btn_pressed(self, _, _n_press, _x, _y, btn):
+    def on_btn_pressed(self, handler, n_press, x, y, button):
         """"""
-        key_name = btn.get_name()
+        _ = handler, n_press, x, y
+        key_name = button.get_name()
 
         if self.input_widget:
             self.input_widget.grab_focus()
@@ -789,9 +791,10 @@ class SwVirtualKeyboard(Gtk.Stack):
         self.ui.write(ecodes.EV_KEY, ecodes.ecodes[key_name], 1)
         self.ui.syn()
 
-    def on_btn_released(self, handler, n_press, x, y, btn):
+    def on_btn_released(self, handler, n_press, x, y, button):
         """"""
-        key_name = btn.get_name()
+        _ = handler, n_press, x, y
+        key_name = button.get_name()
         if key_name == 'KEY_LEFTSHIFT' or key_name == 'KEY_RIGHTSHIFT':
             if self.get_visible_child() == self.box_keys:
                 self.set_visible_child(self.box_shift)
@@ -802,15 +805,14 @@ class SwVirtualKeyboard(Gtk.Stack):
         self.ui.write(ecodes.EV_KEY, ecodes.ecodes['KEY_RIGHTSHIFT'], 0)
         self.ui.write(ecodes.EV_KEY, ecodes.ecodes[key_name], 0)
         self.ui.syn()
-        return handler, n_press, x, y
 
 
 class SwDeviceRedirectionSettings(Gtk.Widget):
     """Device redirection settings widget."""
 
-    def __init__(self, _app, bind_dict, data, data_dict, *args, **kwargs):
+    def __init__(self, app, bind_dict, data, data_dict, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.app = _app
+        self.app = app
         self.is_active = True
         self.bind_dict = bind_dict if bind_dict else dict()
         self.data = data
@@ -1223,6 +1225,7 @@ class SwDeviceRedirectionSettings(Gtk.Widget):
 
     def run(self):
         """Running device event handler."""
+
         for device in self.controllers:
             if device.name == self.selected_device:
                 self.device_process = mp.Process(
@@ -1237,7 +1240,7 @@ class SwDeviceRedirectionSettings(Gtk.Widget):
 class SwDeviceRedirectionApp(Gtk.Application):
     """Device redirection settings menu."""
 
-    def __init__(self, bind_dict=None, data=None, *args, **kwargs):
+    def __init__(self, bind_dict=None, data={}, data_dict={}, *args, **kwargs):
         super().__init__(*args, **kwargs, application_id="ru.launcher.StartWine",
                         flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
@@ -1249,6 +1252,7 @@ class SwDeviceRedirectionApp(Gtk.Application):
         self.window = Gtk.Window()
         self.bind_dict = bind_dict if bind_dict else dict()
         self.data = data
+        self.data_dict = data_dict
         self.css_provider.load_from_file(Gio.File.new_for_path(bytes(self.sw_css_dark)))
         Gtk.StyleContext.add_provider_for_display(
             self.display, self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -1257,7 +1261,7 @@ class SwDeviceRedirectionApp(Gtk.Application):
 
     def activate(self, app):
         """Building settings menu."""
-        self.window = SwDeviceRedirectionSettings(app, self.bind_dict, self.data)
+        self.window = SwDeviceRedirectionSettings(app, self.bind_dict, self.data, self.data_dict)
         self.window.run()
 
     def terminate(self):

@@ -18,6 +18,9 @@ You should have received a copy of the GNU General Public License along with
 StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportAttributeAccessIssue=false
+
 import time
 from os import getenv
 from sys import argv, stdout, stderr
@@ -325,10 +328,11 @@ class SwScreenCast:
         if not xid_data:
             xid_data = get_xprop_list()
 
-        from sw_crier import SourceSelectionWindow
-        dialog = SourceSelectionWindow(
-                                        mon_dict=screen_data, xid_dict=xid_data,
-                                        callback=self.selected_source
+        from sw_widget import SwSourceSelectionWindow
+        dialog = SwSourceSelectionWindow(
+                    mon_dict=screen_data,
+                    xid_dict=xid_data,
+                    callback=self.selected_source
         )
         try:
             dialog.run()

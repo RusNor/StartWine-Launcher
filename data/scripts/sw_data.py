@@ -17,13 +17,14 @@ You should have received a copy of the GNU General Public License along with
 StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportAttributeAccessIssue=false
+
 from typing import override, Any
 from os import environ, getenv, walk
 from pathlib import Path
 import shutil
 import json
-import subprocess
-from subprocess import run
 import hashlib
 
 from gi.repository import GLib
@@ -174,6 +175,7 @@ sw_logs = sw_tmp.joinpath("logs")
 sw_tools = sw_data_dir.joinpath("tools")
 sw_wine = sw_data_dir.joinpath("wine")
 sw_games = sw_path.joinpath("Games")
+sw_game_library = sw_games.joinpath("GameLibrary")
 sw_shortcuts = sw_path.joinpath("Shortcuts")
 sw_themes = sw_img.joinpath("sw_themes")
 sw_css = sw_themes.joinpath("css")
@@ -201,7 +203,7 @@ sw_startup_sounds = sw_sounds.joinpath("startup", "ps.mp3")
 sw_bookmarks = sw_fm_cache.joinpath("bookmarks")
 sw_playlist = sw_fm_cache.joinpath("playlist")
 sw_background = sw_themes.joinpath("background")
-sw_gst_home_cache = sw_home.joinpath(".cache", "gstreamer-1.0")
+sw_gst_home_cache = sw_cache.joinpath("gstreamer-1.0")
 sw_mesa_shader_cache = sw_cache.joinpath("mesa_shader_cache")
 sw_mesa_shader_cache_sf = sw_cache.joinpath("mesa_shader_cache_sf")
 sw_mesa_shader_cache_db = sw_cache.joinpath("mesa_shader_cache_db")
@@ -209,6 +211,7 @@ sw_radv_shader_cache = sw_cache.joinpath("radv_builtin_shaders")
 sw_gl_shader_cache = sw_cache.joinpath("gl_shader_cache")
 sw_nvgl_shader_cache = sw_nv.joinpath("GLCache")
 sw_nvidia_shader_cache = sw_cache.joinpath("nvidia")
+sw_nvidia_shader_cache_sf = sw_cache.joinpath("nvidia_shader_cache_sf")
 sw_vulkan_shader_cache = sw_tmp.joinpath("vulkan_shader_cache")
 sw_gtk_ini = sw_home.joinpath(".config", "gtk-4.0", "settings.ini")
 sw_gtk_css = sw_home.joinpath(".config", "gtk-4.0", "gtk.css")
@@ -216,7 +219,10 @@ sw_gtk_css_ = sw_home.joinpath(".config", "gtk-4.0", "moved_gtk.css")
 sw_gog_games = sw_games.joinpath("GOG Games")
 sw_epic_games = sw_games.joinpath("Epic Games")
 sw_steam_pfx = sw_pfx.joinpath("pfx_steam", "drive_c", "Program Files (x86)", "Steam")
+sw_steam_pfx_exe = sw_steam_pfx.joinpath("steam.exe")
 sw_steam_pfx_vdf = sw_steam_pfx.joinpath("config", "libraryfolders.vdf")
+sw_steam_share_sh = sw_share.joinpath("Steam", "steam.sh")
+sw_steam_home_sh = sw_home.joinpath(".steam", "steam.sh")
 sw_steam_share_vdf = sw_share.joinpath("Steam", "steamapps", "libraryfolders.vdf")
 sw_steam_home_vdf = sw_home.joinpath(
     ".steam", "steam", "steamapps", "libraryfolders.vdf"
@@ -427,6 +433,7 @@ default_ini = {
     "auto_hide_bottom_header": "off",
     "window_control_button_position": "right",
     "default_dir": f"{Path.home()}",
+    "default_game_dir": f"{sw_games}",
     "current_dir": f"{Path.home()}",
 }
 
@@ -766,8 +773,10 @@ Icon=sample
 sample_tray_desktop = ("""[Desktop Entry]
 Name=StartWine
 Exec=env """f'"{sw_runtime_link}"'""" --run %F
-Comment[en_GB]=Launch Windows applications on Linux operating systems
+Comment=Launch Windows applications on Linux operating systems
 Comment[ru]=Запуск приложений Windows в операционных системах Linux
+Comment[zh_CN]=在Linux操作系统上启动Windows应用程序
+Comment[pt_PT]=Executando aplicativos do Windows em sistemas operacionais Linux
 Type=Application
 MimeType=application/x-wine-extension-msp;application/x-msi;application/x-ms-dos-executable;
 Categories=Game
@@ -808,7 +817,7 @@ builtin_icon_colors = [
 
 default_mangohud = (
     "fps_color_change,round_corners=10,cpu_load_change,gpu_load_change,core_load_change"
-    + ",background_alpha=0.2,font_size=16,background_color=020202,position=top-right"
+    + ",background_alpha=0.2,font_size=10,background_color=020202,position=top-right"
     + ",toggle_hud_position=Shift_R+F11,toggle_fps_limit=Shift_L+F1"
 )
 
@@ -895,8 +904,8 @@ def create_svg_logo(
     try:
         with open(f"{svg_file}", "w") as f:
             _ = f.write(sample)
-    except (IOError, OSError) as e:
-        print(e)
+    except (IOError, OSError, PermissionError) as e:
+        print(tc.RED, e, tc.END)
 
 
 def check_sw_version():
@@ -915,6 +924,35 @@ def read_wine_ver_data() -> dict[str, str]:
         with open(sw_winever_json, "r", encoding="utf-8") as f:
             winever_data = json.load(f)
     return winever_data
+
+
+def check_game_dir(target):
+    """___create game store directories___"""
+
+    if not sw_game_library.exists():
+        if Path(target).exists():
+            pass
+        #     try:
+        #         sw_game_library.symlink_to(Path(target))
+        #     except (IOError, OSError, PermissionError) as e:
+        #         print(tc.RED, e, tc.END)
+        # else:
+        #     try:
+        #         sw_game_library.symlink_to(Path(sw_games))
+        #     except (IOError, OSError, PermissionError) as e:
+        #         print(tc.RED, e, tc.END)
+
+    if not sw_gog_games.exists():
+        try:
+            sw_gog_games.mkdir(parents=True, exist_ok=True)
+        except (IOError, OSError, PermissionError) as e:
+            print(tc.RED, e, tc.END)
+
+    if not sw_epic_games.exists():
+        try:
+            sw_epic_games.mkdir(parents=True, exist_ok=True)
+        except (IOError, OSError, PermissionError) as e:
+            print(tc.RED, e, tc.END)
 
 
 def check_cache_dir():
@@ -1274,6 +1312,15 @@ def str_to_roman(string: str):
     return string
 
 
+def sort_by_digit(list_: list = []):
+    sorted_ = sorted(
+        [(int("0".join([d for d in x if d.isdigit()])), x) for x in list_ if x],
+        reverse=True
+    )
+    list_ = [s[1] for s in sorted_ if s]
+    return list_
+
+
 def get_wine_dicts():
     """___get Wine dictionary from JSON file and function list___"""
     winever_data = read_wine_ver_data()
@@ -1281,9 +1328,13 @@ def get_wine_dicts():
         if winever_data:
             wine_data = winever_data.get(wine)
             if wine_data:
-                latest_wine_dict[wine] = Path(Path(wine_data.split(" ")[0]).stem).stem
+                wine_data = [Path(Path(x).stem).stem for x in wine_data.split(" ")]
+                if wine == "wine_steam_proton":
+                    wine_data = sort_by_digit(wine_data)
 
-                for x in wine_data.split(" "):
+                latest_wine_dict[wine] = wine_data[0]
+
+                for x in wine_data:
                     x = Path(Path(x).stem).stem
                     wine_download_dict[x] = func
 
@@ -1567,30 +1618,30 @@ def move_gtk_css():
 
 def set_backend_environ():
     """___set environment variables for gui backend___."""
-
-    environ["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
-    ls_gpu_in_use = "lspci -nnk | grep -i vga -A3 | grep 'in use' | cut -d ' ' -f5-100"
+    # ls_gpu_in_use = "lspci -nnk | grep -i vga -A3 | grep 'in use' | cut -d ' ' -f5-100"
     # cat_ver = "cat /sys/module/nvidia/version"
     # smi_ver = "nvidia-smi --query-gpu driver_version --format=csv,noheader"
     # nv_drv_ver = None
-    gpu_in_use = None
-    try:
-        gpu_in_use = run(
-            ls_gpu_in_use, shell=True, stdout=subprocess.PIPE, encoding="UTF-8"
-        ).stdout.splitlines()[0]
-    except IndexError:
-        print(f"{tc.VIOLET2}GPU_IN_USE: {tc.GREEN}{gpu_in_use}{tc.END}")
-    else:
-        print(f"{tc.VIOLET2}GPU_IN_USE: {tc.GREEN}{gpu_in_use}{tc.END}")
-
-    environ["GPU_IN_USE"] = str(gpu_in_use)
-    environ["PYOPENGL_PLATFORM"] = "egl"
-    environ["GDK_DEBUG"] = "gl-prefer-gl"
-    environ["GDK_DISABLE"] = "gles-api"
+    # gpu_in_use = None
+    # try:
+    #     gpu_in_use = run(
+    #         ls_gpu_in_use, shell=True, stdout=subprocess.PIPE, encoding="UTF-8"
+    #     ).stdout.splitlines()[0]
+    # except IndexError:
+    #     print(f"{tc.VIOLET2}GPU_IN_USE: {tc.GREEN}{gpu_in_use}{tc.END}")
+    # else:
+    #     print(f"{tc.VIOLET2}GPU_IN_USE: {tc.GREEN}{gpu_in_use}{tc.END}")
+    # environ["GPU_IN_USE"] = str(gpu_in_use)
     # environ['GST_GL_WINDOW'] = 'wayland'
     # environ['GST_GL_PLATFORM'] = 'egl'
     # environ['GST_GL_API'] = 'opengl'
+
+    environ["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
+    environ["PYOPENGL_PLATFORM"] = "egl"
+    environ["GDK_DEBUG"] = "gl-prefer-gl"
+    environ["GDK_DISABLE"] = "gles-api"
     environ["GSK_RENDERER"] = str(sw_renderer)
+
     if getenv("SW_RENDERER"):
         environ["GSK_RENDERER"] = str(getenv("SW_RENDERER"))
 
@@ -1714,23 +1765,11 @@ if not sw_dxvk_vkd3d_json.exists():
 if not sw_input_json.exists():
     create_json_data(sw_input_json, default_app_bind_profile)
 
-if not sw_gog_games.exists():
-    try:
-        sw_gog_games.mkdir(parents=True, exist_ok=True)
-    except (IOError, OSError, PermissionError) as e:
-        print(tc.RED, e, tc.END)
-
-if not sw_epic_games.exists():
-    try:
-        sw_epic_games.mkdir(parents=True, exist_ok=True)
-    except (IOError, OSError, PermissionError) as e:
-        print(tc.RED, e, tc.END)
-
-################################___Menu_settings___:
+################################___Graphical_interface_settings___:
 
 sw_cfg = read_menu_conf()
-sw_lang = str(sw_cfg.get("language")) if sw_cfg.get("language") else "en_US"
-sw_renderer = str(sw_cfg.get("renderer")) if sw_cfg.get("renderer") else "opengl"
+sw_lang = str(sw_cfg.get("language", "en_US"))
+sw_renderer = str(sw_cfg.get("renderer", "opengl"))
 
 dxvk_vkd3d_data = read_json_data(sw_dxvk_vkd3d_json)
 app_bind_profile = read_json_data(sw_input_json)
@@ -1747,9 +1786,16 @@ else:
 
 environ["FRAGMENT_NUM"] = str(sw_cfg.get("shader_src"))
 environ["FRAGMENT_INDEX"] = str(sw_cfg.get("shader_src"))
-environ["SW_LOCALE"] = str(sw_cfg.get("language"))
+environ["SW_LOCALE"] = sw_lang
 environ["SW_SCRIPTS_PATH"] = f"{sw_scripts}"
 environ["GTK_THEME"] = "Adwaita-dark"
+
+default_game_dir = sw_cfg.get("default_game_dir", f"{sw_games}")
+if not Path(str(default_game_dir)).exists():
+    default_game_dir = f"{sw_games}"
+    sw_cfg["default_game_dir"] = f"{sw_games}"
+
+check_game_dir(default_game_dir)
 
 ################################____Locale___:
 
@@ -1779,6 +1825,12 @@ class IconPath:
     icon_pause: str = (
         f"{sw_symbolic_icons.joinpath('media-playback-pause.svg')}"
     )
+    icon_seek_forward: str = (
+        f"{sw_symbolic_icons.joinpath('media-seek-forward.svg')}"
+    )
+    icon_seek_backward: str = (
+        f"{sw_symbolic_icons.joinpath('media-seek-backward.svg')}"
+    )
     icon_up: str = (
         f"{sw_symbolic_icons.joinpath('go-up.svg')}"  # actions/16
     )
@@ -1787,6 +1839,9 @@ class IconPath:
     )
     icon_stop: str = (
         f"{sw_symbolic_icons.joinpath('media-playback-stop.svg')}"  # actions/16
+    )
+    icon_volume: str = (
+        f"{sw_symbolic_icons.joinpath('audio-on.svg')}"  # actions/16
     )
     icon_terminal: str = (
         f"{sw_symbolic_icons.joinpath('cm_runterm.svg')}"  # actions/16
@@ -2183,10 +2238,6 @@ prev_vw = [
     "gog_data",
     "epic_data",
 ]
-#    'web_view',
-#    'gog_data',
-#    'epic_data',
-
 view_widgets = [
     "shortcuts",
     "global_settings",
@@ -3762,6 +3813,7 @@ hotpad_dict = dict(
         (("ABS_HAT0Xrt",), _("left, right")),
         (("ABS_HAT0Yup",), _("up, down")),
         (("BTN_TL", "BTN_TR", "BTN_B"), _("shutdown StartWine")),
+        (("BTN_TL", "BTN_THUMBL", "BTN_B"), _("terminate all wine processes")),
         (("BTN_TL", "BTN_TR", "BTN_A"), _("show or hide StartWine window")),
         (
             ("BTN_TL", "BTN_TR", "ABS_HAT0Yup"),
@@ -3938,6 +3990,12 @@ str_subtitle_menu_size = _("Always run the menu in compact size mode")
 str_title_def_dir = _("Default directory")
 str_subtitle_def_dir = _(
     "The default directory in which files will be opened in the StartWine file manager"
+)
+
+str_title_def_game_dir = _("Default Games directory")
+str_subtitle_def_game_dir = _(
+    "The default directory for your games library. "
+    "Note: To avoid unexpected problems, do not use NTFS partitions."
 )
 
 str_title_render = _("Rendering")
@@ -4280,12 +4338,10 @@ dll_templates_labels = [
 
 dll_templates_desc = [
     "",
-    "mfc120 mfc42 msvcirt openal physx vb6run vcrun2005 vcrun2008 vcrun2010 "
-    + "vcrun2012 vcrun2013 vcrun2022 vcrun6 vcrun6sp6 lucida nocrashdialog",
-    "dotnet20sp2 dotnet48 dotnet6 dotnet7",
-    "d3dcompiler_42 d3dcompiler_43 d3dcompiler_46 d3dcompiler_47 d3dx10 "
-    + "d3dx10_43 d3dx11_42 d3dx11_43 d3dx9",
-    "vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2022 vcrun6 vcrun6sp6",
+    "corefonts openal physx vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2022 nocrashdialog",
+    "dotnet20sp2 dotnet35sp1 dotnet48",
+    "d3dcompiler_42 d3dcompiler_43 d3dcompiler_46 d3dcompiler_47 d3dx10 d3dx10_43 d3dx11_42 d3dx11_43 d3dx9",
+    "vcrun2005 vcrun2008 vcrun2010 vcrun2012 vcrun2013 vcrun2022",
 ]
 
 dll_templates_dict: dict[str, str] = dict()
@@ -5686,7 +5742,7 @@ fragments_labels = [
 ################################___Apps_ID___:
 
 GOG_CLIENT_ID = "3436383939393737303936323135363535"
-GOG_CLIENT_SECRET = "3964383563343362313438323439376462626365363166366534616131\
+GOG_CLIENT_NAME = "3964383563343362313438323439376462626365363166366534616131\
 3733613433333739366565616532636138633566363132396632646334646534366439"
 GOG_API_URL = "https://embed.gog.com"
 GOG_REDIRECT_URI = f"{GOG_API_URL}/on_login_success?origin=client"
@@ -5702,7 +5758,7 @@ GOG_GAMES_DB = f"{GOG_GAMES_DB_PLATFORMS}/gog/external_releases"
 
 EPIC_API = "68747470733a2f2f6c6567656e646172792e676c2f657069636c6f67696e"
 EPIC_CLIENT_ID = "3334613032636638663434313465323962313539323138373664613336663961"
-EPIC_CLIENT_SECRET = "6461616662636363373337373435303339646666653533643934666337366366"
+EPIC_CLIENT_NAME = "6461616662636363373337373435303339646666653533643934666337366366"
 EPIC_AUTH_URL = f"https://www.epicgames.com/id/api/redirect?clientId="
 EPIC_RESPONSE = "&responseType=code"
 EPIC_REDIRECT_URI = "https://localhost/launcher/authorized"
@@ -5718,7 +5774,7 @@ EPIC_STORE_CONTENT_URL = "https://store-content.ak.epicgames.com/api"
 EPIC_EXTERNAL = "https://gamesdb.gog.com/platforms/epic/external_releases"
 
 IGDB_CLIENT_ID = "k6y3j3ilu2ojsckj8rdvwjw1vrj3r2"
-IGDB_CLIENT_SECRET = "j4nhjay4a5e9w663wgkwtnaxom1o9q"
+IGDB_CLIENT_NAME = "j4nhjay4a5e9w663wgkwtnaxom1o9q"
 IGDB_OAUTH_URL = f"https://id.twitch.tv/oauth2/token"
 IGDB_BASE_URL = "https://api.igdb.com/v4"
 IGDB_GAMES_URL = f"{IGDB_BASE_URL}/games"

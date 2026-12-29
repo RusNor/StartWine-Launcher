@@ -17,6 +17,10 @@ You should have received a copy of the GNU General Public License along with
 StartWine-Launcher. If not, see http://www.gnu.org/licenses/.
 """
 
+# noinspection PyUnresolvedReferences
+# pyright: reportWildcardImportFromLibrary=false
+# pyright: reportAttributeAccessIssue=false
+
 ####___Core modules___.
 from os import getenv
 from array import array

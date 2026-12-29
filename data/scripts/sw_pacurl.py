@@ -60,8 +60,9 @@ def download(_url, _filename):
             urllib.request.urlretrieve(_url, _filename)
         except (Exception, HTTPError, URLError) as e:
             print(e)
-            return e
+            exit(1)
         else:
+            print(GREEN, f"Download to {_filename} comlete", END)
             exit(0)
     else:
         with _response as res, open(_filename, 'wb') as out:
@@ -69,8 +70,9 @@ def download(_url, _filename):
                 shutil.copyfileobj(res, out)
             except (Exception,) as e:
                 print(RED, "CopyFileObjectError:", e, END)
-                _filename.unlink()
-                return e
+                if Path(_filename).exists():
+                    Path(_filename).unlink()
+                exit(1)
             else:
                 print(GREEN, f"Download to {_filename} comlete", END)
         exit(0)
@@ -79,6 +81,10 @@ def download(_url, _filename):
 def download_progress(data, queue, bar_len=50):
     """___download progress bar___"""
     while True:
+        if sum([q[1] for q in queue]) == len(data):
+            print('Done')
+            return False
+
         for x in data:
             filename = x[0]
             totalsize = x[2]
@@ -93,19 +99,20 @@ def download_progress(data, queue, bar_len=50):
                     percent = current / totalsize
                     block = int(round(bar_len * percent))
                     progress = '\u2501' * block + f'{pac}' + ('\u2022' * (bar_len - block))
-                    string = f'\r{GREEN}[ {progress} ] {YELLOW}{round(percent*100)}% {VIOLET}{Path(filename).name}{END}'
+                    if percent > 0.99:
+                        string = f'\r{GREEN}[ {progress} ] {YELLOW}100% {VIOLET}{Path(filename).name}{END}'
+                    else:
+                        string = f'\r{GREEN}[ {progress} ] {YELLOW}{int(percent*100)}% {VIOLET}{Path(filename).name}{END}'
 
                 queue.append([string, percent])
-        else:
-            for i in range(len(queue)):
-                sys.stdout.write('\x1b[1A\x1b[2K')
-            else:
-                for i in range(len(queue)):
-                    sys.stdout.write(queue[i][0] + '\n')
 
-            if sum([q[1] for q in queue]) == len(data):
-                print('Done')
-                return False
+        for _ in range(len(queue)):
+            sys.stdout.write('\x1b[1A\x1b[2K')
+
+        if sum([q[1] for q in queue]) != len(data):
+            for i in range(len(queue)):
+                sys.stdout.write(queue[i][0])
+                sys.stdout.write('\n')
 
 
 def get_total_size(_url, _filename):
